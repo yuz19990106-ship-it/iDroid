@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v41\n"
+const launchdPruneVersion = "p1-2-v42\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -185,12 +185,14 @@ var launchdDisabledLabels = []string{
 	"com.apple.sociallayerd",
 	"com.apple.cmfsyncagent",
 
-	// Backup / TV / GameCenter (Apple Account / iCloud / Push / Store / FairPlay /
-	// PassKit / Books / Finance stay enabled on demand or eagerly).
+	// Backup / TV / GameCenter / non-essential Store & iCloud sync daemons
+	// (core Apple Account / Store / FairPlay services stay enabled on demand).
 	"com.apple.backupd",
+	"com.apple.ind",
 	"com.apple.ndoagent",
 	"com.apple.devicecheckd",
 	"com.apple.adid",
+	"com.apple.amsengagementd",
 	"com.apple.watchlistd",
 	"com.apple.sportsd",
 	"com.apple.itunescloudd",
@@ -201,11 +203,20 @@ var launchdDisabledLabels = []string{
 	"com.apple.gamed",
 	"com.apple.seserviced",
 	"com.apple.frauddefensed",
+	"com.apple.passd",
+	"com.apple.bookassetd",
+	"com.apple.financed",
+	"com.apple.syncdefaultsd",
+	"com.apple.SafariBookmarksSyncAgent",
+	"com.apple.CallHistorySyncHelper",
 
-	// Routine / Maps Push / Health / BLE Beaconing / Crowdsourcing.
+	// Routine / Maps Push / Health / BLE Beaconing / Crowdsourcing / Find My.
 	"com.apple.routined",
 	"com.apple.Maps.mapspushd",
 	"com.apple.findmy.findmybeaconingd",
+	"com.apple.findmy.findmylocated",
+	"com.apple.icloud.findmydeviced",
+	"com.apple.icloud.searchpartyd",
 	// Find My Friends background location reporter: once an Apple Account is signed in,
 	// wakes via APS/IDS and repeatedly requests forced (ShouldForce=YES) account renewals
 	// from accountsd, starving interactive account operations such as Sign Out.
@@ -217,8 +228,19 @@ var launchdDisabledLabels = []string{
 	"com.apple.UsageTrackingAgent",
 	"com.apple.FamilyControlsAgent",
 	"com.apple.ManagedSettingsAgent",
+	"com.apple.familycircled",
 	"com.apple.askpermissiond",
 	"com.apple.appmanagedfeaturesd",
+
+	// HomeKit / CompanionLink (disabled together so homed cannot spin against rapportd),
+	// Speech/TTS/Photo/Media heavy background analyzers.
+	"com.apple.homed",
+	"com.apple.rapportd",
+	"com.apple.corespeechd",
+	"com.apple.sirittsd",
+	"com.apple.localspeechrecognition",
+	"com.apple.photoanalysisd",
+	"com.apple.mediaanalysisd",
 
 	// Continuity / CarPlay / External Accessories / OTA Assets / Telemetry / Indexers.
 	"com.apple.cloudpaird",
@@ -241,9 +263,10 @@ var launchdDisabledLabels = []string{
 	"com.apple.symptomsd.helper",
 	"com.apple.pfd",
 
-	// Widgets / Accessibility / Background indexers.
+	// Widgets / Spotlight / Accessibility / Background indexers.
 	"com.apple.AccessibilityUIServer",
 	"com.apple.accessibility.axassetsd",
+	"com.apple.corespotlightservice",
 	// Aborts immediately with ENODEV (FileIndexerDaemon.swift:638) after probing unsupported
 	// APFS/HFS volume fsctls and EndpointSecurity, crash-looping 20+ times during boot once
 	// searchd / spotlight.IndexAgent are available on demand.
@@ -255,7 +278,7 @@ var launchdDisabledLabels = []string{
 	"com.apple.assetsd.nebulad",
 }
 
-// On-demand Apple Account, iCloud, and Find My services restored on iOS and iPadOS;
+// On-demand Apple Account and iCloud services restored on iOS and iPadOS;
 // watchOS keeps the previous disabled behavior via disabledLabels(true).
 var accountServiceLabels = []string{
 	"com.apple.cloudd",
@@ -268,10 +291,6 @@ var accountServiceLabels = []string{
 	"com.apple.ctkd",
 	"com.apple.identityservicesd",
 	"com.apple.imagent",
-	"com.apple.syncdefaultsd",
-	"com.apple.findmy.findmylocated",
-	"com.apple.icloud.findmydeviced",
-	"com.apple.icloud.searchpartyd",
 }
 
 // Daemons an earlier prune disabled that apps turned out to need: disableDaemons takes them
@@ -383,7 +402,6 @@ var accountServiceLabels = []string{
 //	lookup fails (#1627). iOS itself asks for one of its services soon after a boot, so it
 //	runs from then on (about 30 MB of its own).
 var launchdReenabledLabels = append([]string{
-	"com.apple.passd",
 	// GPUserExperienceProxy needs GamePolicy to complete gamecontrollerd's Home action.
 	"com.apple.gamepolicyd",
 	"com.apple.deviceaccessd",
@@ -392,8 +410,6 @@ var launchdReenabledLabels = append([]string{
 	"com.apple.biomed",
 	"com.apple.searchd",
 	"com.apple.spotlight.IndexAgent",
-	"com.apple.homed",
-	"com.apple.rapportd",
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
 	"com.apple.nanoregistrylaunchd",
@@ -405,29 +421,16 @@ var launchdReenabledLabels = append([]string{
 	"com.apple.sharingd",
 	"com.apple.donotdisturbd",
 	"com.apple.liveactivitiesd",
-	"com.apple.corespeechd",
-	"com.apple.sirittsd",
-	"com.apple.mediaanalysisd",
-	"com.apple.photoanalysisd",
 	"com.apple.siriactionsd",
 	"com.apple.linkd",
 	"com.apple.appstored",
 	"com.apple.itunesstored",
-	"com.apple.ind",
-	"com.apple.familycircled",
 	"com.apple.amsaccountsd",
-	"com.apple.amsengagementd",
 	"com.apple.jetpackassetd",
-	"com.apple.passd",
 	"com.apple.intelligentroutingd",
 	"com.apple.generativeexperiencesd",
 	"com.apple.duetexpertd",
 	"com.apple.mobileassetd",
-	"com.apple.corespotlightservice",
-	"com.apple.searchd",
-	"com.apple.spotlight.IndexAgent",
-	"com.apple.bookassetd",
-	"com.apple.financed",
 	"com.apple.ScreenTimeAgent",
 	"com.apple.dmd",
 	// Keep the system and user configuration providers available to profile clients
@@ -516,7 +519,6 @@ var launchdCoreKeepLabels = map[string]bool{
 	"com.apple.PerfPowerServices":              true,
 	"com.apple.seld":                           true,
 	"com.apple.aonsensed":                      true,
-	"com.apple.apsd":                           true,
 	"dev.idroid.installd":                      true,
 	"com.redwood.anisetted":                    true,
 }

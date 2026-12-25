@@ -4450,7 +4450,7 @@ struct FairPlayAutoDecrypt {
 			sync_armed_marker(ccnt, bok);
 			(void)process_pending_requests();
 			if (rw_fpdec_should_spawn_scan(ccnt, bok)) {
-				boot_scan_due_ms = rw_ani_monotonic_ms() + 30000LL;
+				boot_scan_due_ms = rw_ani_monotonic_ms() + 90000LL;
 			}
 		}
 

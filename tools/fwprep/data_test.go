@@ -366,19 +366,11 @@ func TestStoreAndICloudDaemonsReenabled(t *testing.T) {
 		"com.apple.itunesstored",
 		"com.apple.cloudd",
 		"com.apple.cdpd",
-		"com.apple.ind",
 		"com.apple.followupd",
-		"com.apple.familycircled",
 		"com.apple.amsaccountsd",
-		"com.apple.amsengagementd",
 		"com.apple.jetpackassetd",
-		"com.apple.passd",
 		"com.apple.ctkd",
 		"com.apple.identityservicesd",
-		"com.apple.syncdefaultsd",
-		"com.apple.findmy.findmylocated",
-		"com.apple.icloud.findmydeviced",
-		"com.apple.icloud.searchpartyd",
 	}
 	keptDisabled := []string{
 		"com.apple.adid",
@@ -386,6 +378,16 @@ func TestStoreAndICloudDaemonsReenabled(t *testing.T) {
 		"com.apple.fairplayd.A2",
 		"com.apple.watchdogd",
 		"com.apple.devicecheckd",
+		"com.apple.ind",
+		"com.apple.familycircled",
+		"com.apple.amsengagementd",
+		"com.apple.passd",
+		"com.apple.syncdefaultsd",
+		"com.apple.findmy.findmylocated",
+		"com.apple.icloud.findmydeviced",
+		"com.apple.icloud.searchpartyd",
+		"com.apple.homed",
+		"com.apple.rapportd",
 	}
 
 	disabledSet := make(map[string]bool, len(launchdDisabledLabels))
@@ -402,8 +404,8 @@ func TestStoreAndICloudDaemonsReenabled(t *testing.T) {
 			t.Errorf("%s should remain in launchdDisabledLabels", lbl)
 		}
 	}
-	if !launchdCoreKeepLabels["com.apple.apsd"] {
-		t.Error("com.apple.apsd missing from launchdCoreKeepLabels")
+	if launchdCoreKeepLabels["com.apple.apsd"] {
+		t.Error("com.apple.apsd should be on-demand, not in launchdCoreKeepLabels")
 	}
 	if !launchdCoreKeepLabels["com.redwood.anisetted"] {
 		t.Error("com.redwood.anisetted missing from launchdCoreKeepLabels")
@@ -496,8 +498,16 @@ func TestStoreAndICloudDaemonsReenabled(t *testing.T) {
 	}
 	lds := doc["LaunchDaemons"].(map[string]any)
 	apsd, ok := lds["/System/Library/LaunchDaemons/com.apple.apsd.plist"].(map[string]any)
-	if !ok || apsd["RunAtLoad"] != true || apsd["KeepAlive"] != true || apsd["LaunchEvents"] == nil {
-		t.Fatalf("apsd did not stay eager: %#v", apsd)
+	if !ok {
+		t.Fatalf("apsd missing after prune")
+	}
+	for _, k := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
+		if _, exists := apsd[k]; exists {
+			t.Errorf("apsd still has eager key %s", k)
+		}
+	}
+	if _, hasMach := apsd["MachServices"].(map[string]any); !hasMach {
+		t.Errorf("apsd lost MachServices: %#v", apsd)
 	}
 	for _, key := range []string{
 		"/System/Library/LaunchDaemons/com.apple.akd.plist",
