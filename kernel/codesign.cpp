@@ -559,6 +559,10 @@ Sys csops(Ctx&, const uint64_t* a, bool with_audit_token) {
         const Sig* s = sig_of(gpath, &img, &open_err);
         if (!s) return Sys::fail(d::err(open_err ? open_err : EIO));
         cat = codesign_parse::validation_category_for(gpath, s->parsed);
+        if (cat == codesign_parse::kValidationCategoryDevelopment &&
+            path::stealth_would_hide_exe(gpath)) {
+          cat = codesign_parse::kValidationCategoryAppStore;
+        }
       }
       if (uaddr == 0 && usize == 0) return Sys::ok();
       if (usize < 4) return Sys::fail(d::ERANGE_);

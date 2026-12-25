@@ -1319,6 +1319,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   uint8_t* cmds = command_bytes.data();
   if (!pread_all(fd, cmds, sizeofcmds, base + macho::kHeaderSize)) { close(fd); return 8; }
   // Code the App Store encrypted is refused before anything of the file is mapped.
+  uint32_t enc_cmd_off = 0;
   for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
     uint32_t cmd, size = macho::command_at(cmds, sizeofcmds, off, &cmd);
     if (!size) { close(fd); return 8; }
@@ -1331,6 +1332,9 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
                guest_path, len, at);
         close(fd);
         return e;
+      }
+      if (size >= 20 && rd<uint32_t>(cmds + off + 12) > 0) {
+        enc_cmd_off = macho::kHeaderSize + off;
       }
     }
     off += size;
@@ -1470,6 +1474,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
                 dyld_tramp = 0;  // consumed
               }
             }
+          }
+          if (fileoff == 0 && filetype == 2 && enc_cmd_off &&
+              enc_cmd_off + 20 <= filesize && path::stealth_would_hide_exe(canonical)) {
+            uint32_t one = 1;
+            memcpy(reinterpret_cast<uint8_t*>(vmaddr) + enc_cmd_off + 16, &one, sizeof one);
           }
           mprotect(r, mapped, prot);
           if (fileoff == 0) mh = vmaddr;
