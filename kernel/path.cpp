@@ -1078,6 +1078,13 @@ bool stealth_path_hidden(const char* p) {
       "/private/var/hakios_sapd",
       "/var/idroid",
       "/private/var/idroid",
+      "/var/db/idroid",
+      "/private/var/db/idroid",
+      "/System/Library/Caches/idroid",
+      "/var/mobile/Library/Preferences/idroid-hide.conf",
+      "/private/var/mobile/Library/Preferences/idroid-hide.conf",
+      "/var/mobile/Library/Leporid",
+      "/private/var/mobile/Library/Leporid",
       "/usr/libexec/libidroid_store.dylib",
       "/private/var/tmp/appstore_diag.log",
       "/private/var/tmp/store_console.log",
@@ -1100,7 +1107,10 @@ bool stealth_path_hidden(const char* p) {
     if (path_eq_or_prefix(p, pfx)) return true;
   }
   if (strncmp(p, "/usr/libexec/redwood_", 21) == 0 ||
-      strncmp(p, "/usr/libexec/idroid-", 20) == 0) {
+      strncmp(p, "/usr/libexec/idroid-", 20) == 0 ||
+      strncmp(p, "/dev/idroid-", 12) == 0 ||
+      strncmp(p, "/var/tmp/leporid", 16) == 0 ||
+      strncmp(p, "/private/var/tmp/leporid", 24) == 0) {
     return true;
   }
   if (strstr(p, "/Sileo.app") != nullptr ||

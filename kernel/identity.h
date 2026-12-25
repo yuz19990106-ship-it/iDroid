@@ -32,6 +32,26 @@ bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, 
 bool configure_display(const char* spec);
 unsigned display_scale();
 
+struct HardwareProfile {
+  bool active = false;         // true when emulated device overrides host CPU/RAM reporting
+  int total_cpus = 0;          // guest-visible logical/physical CPU count
+  int p_cpus = 0;              // performance cluster cores
+  int e_cpus = 0;              // efficiency cluster cores
+  uint64_t memsize = 0;        // hw.memsize / HOST_BASIC_INFO.max_mem / commpage 0x38
+  uint64_t memsize_usable = 0; // hw.memsize_usable
+  int p_l1i = 196608;
+  int p_l1d = 131072;
+  int p_l2 = 12582912;
+  int e_l1i = 131072;
+  int e_l1d = 65536;
+  int e_l2 = 4194304;
+  int cacheline_size = 128;
+};
+
+// Hardware profile matching the emulated device model (e.g., iPhone14,7 = 6 cores 2P+4E, 6 GB RAM).
+// Returns active=false for non-phone roots so Mac/iPad/Watch/TV keep host counts.
+const HardwareProfile& hardware_profile();
+
 // Read once a process, from the root set at start.
 const Identity& get();
 // Whether the root is a phone's (the firmware iDroid was made for), a watch's, an Apple TV's, or a Mac's.

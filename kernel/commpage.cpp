@@ -16,6 +16,7 @@
 
 #include "commpage.h"
 #include "cpu_topo.h"
+#include "identity.h"
 #include "log.h"
 #include "signals.h"
 #include "threads.h"
@@ -160,12 +161,16 @@ void install() {
   g_shared->pace.store(cntvct() & ~1ull, std::memory_order_relaxed);
   auto* rw = g_shared->page;
   auto* ro = reinterpret_cast<uint8_t*>(vm::kCommpageRo);
-  int ncpu = static_cast<int>(sysconf(_SC_NPROCESSORS_CONF));
+  const auto& hp = identity::hardware_profile();
+  int ncpu = hp.active ? hp.total_cpus : static_cast<int>(sysconf(_SC_NPROCESSORS_CONF));
   uint64_t caps = capabilities(ncpu);
   struct sysinfo si;
   sysinfo(&si);
-  uint64_t mem = static_cast<uint64_t>(si.totalram) * si.mem_unit;
+  uint64_t mem = hp.active ? hp.memsize : static_cast<uint64_t>(si.totalram) * si.mem_unit;
   const cpu_topo::Info& topo = cpu_topo::info();
+  const uint8_t clusters = hp.active ? static_cast<uint8_t>(hp.e_cpus > 0 ? 2 : 1)
+                                     : cpu_topo::cluster_count(topo);
+  const uint16_t cacheline = static_cast<uint16_t>(hp.active ? hp.cacheline_size : 128);
 
   for (uint8_t* p : {rw, ro}) {
     memcpy(p + 0x000, "commpage 64-bit\0", 16);
@@ -175,8 +180,8 @@ void install() {
     put<uint8_t>(p, 0x022, static_cast<uint8_t>(ncpu));
     put<uint8_t>(p, 0x024, 14);                        // user page shift 32
     put<uint8_t>(p, 0x025, 14);                        // user page shift 64
-    put<uint16_t>(p, 0x026, 64);                       // cache line
-    put<uint8_t>(p, 0x02F, cpu_topo::cluster_count(topo));  // _COMM_PAGE_CPU_CLUSTERS
+    put<uint16_t>(p, 0x026, cacheline);                // cache line (128B on Apple Silicon)
+    put<uint8_t>(p, 0x02F, clusters);                  // _COMM_PAGE_CPU_CLUSTERS
     put<uint8_t>(p, 0x034, static_cast<uint8_t>(ncpu));
     put<uint8_t>(p, 0x035, static_cast<uint8_t>(ncpu));
     put<uint8_t>(p, 0x036, static_cast<uint8_t>(ncpu));
@@ -184,7 +189,13 @@ void install() {
     put<uint64_t>(p, 0x038, mem);
     put<uint32_t>(p, 0x080, 0xda33d83d);               // CPUFAMILY_ARM_BLIZZARD_AVALANCHE (A15)
     put<uint32_t>(p, 0x084, 0);                        // dev firmware: no
-    cpu_topo::fill_cpu_to_cluster(topo, p + 0x200, 256);  // _COMM_PAGE_CPU_TO_CLUSTER
+    if (hp.active) {
+      memset(p + 0x200, 0, 256);
+      // 0 = Efficiency cluster, 1 = Performance cluster (e_cpus followed by p_cpus, matching XNU).
+      for (int c = hp.e_cpus; c < hp.total_cpus && c < 256; ++c) p[0x200 + c] = 1;
+    } else {
+      cpu_topo::fill_cpu_to_cluster(topo, p + 0x200, 256);  // _COMM_PAGE_CPU_TO_CLUSTER
+    }
   }
   // The A15 timebase is also used by Swift when it converts task deadlines to ticks.
   // Only let the guest read the hardware counter directly when its frequency matches.

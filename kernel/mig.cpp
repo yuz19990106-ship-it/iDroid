@@ -194,12 +194,17 @@ class Reply {
   bool complex_ = false;
 };
 
-int ncpu() {
+int host_ncpu() {
   static const int cached = [] {
     long n = sysconf(_SC_NPROCESSORS_CONF);
     return n > 0 ? static_cast<int>(n) : 1;
   }();
   return cached;
+}
+
+int ncpu() {
+  const auto& hp = identity::hardware_profile();
+  return hp.active ? hp.total_cpus : host_ncpu();
 }
 
 // mach/processor_info.h and mach/machine.h: four cumulative natural_t
@@ -429,13 +434,18 @@ void processor_load(uint32_t* ticks, int count) {
     ticks[cpu * 4 + 2] = static_cast<uint32_t>(tr.acc_idle / 10000);
   }
 }
-uint64_t memsize() {
+uint64_t host_memsize() {
   static const uint64_t cached = [] {
     struct sysinfo si{};
     sysinfo(&si);
     return static_cast<uint64_t>(si.totalram) * si.mem_unit;
   }();
   return cached;
+}
+
+uint64_t memsize() {
+  const auto& hp = identity::hardware_profile();
+  return hp.active ? hp.memsize : host_memsize();
 }
 
 uint64_t host_page_size() {
@@ -654,7 +664,7 @@ uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
 }
 
 uint64_t limit_bytes_remaining_for_rss(uint64_t rss) {
-  uint64_t total = memsize();
+  uint64_t total = host_memsize();
   uint64_t limit = total / 2;
   if (limit < (1536ull << 20)) limit = 1536ull << 20;
   uint64_t remaining = limit > rss ? limit - rss : 0;

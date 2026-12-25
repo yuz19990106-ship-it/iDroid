@@ -180,4 +180,55 @@ bool mac() { get(); return strncmp(g_root_machine, "Mac", 3) == 0; }
 
 bool ios() { return phone() || strncmp(g_root_machine, "iPad", 4) == 0; }
 
+const HardwareProfile& hardware_profile() {
+  static HardwareProfile profile;
+  static bool initialized = false;
+  if (initialized) return profile;
+  initialized = true;
+  if (!phone()) return profile;
+
+  const char* m = get().machine;
+  unsigned major = 14, minor = 7;
+  if (strncmp(m, "iPhone", 6) == 0) {
+    (void)sscanf(m + 6, "%u,%u", &major, &minor);
+  }
+
+  profile.active = true;
+  // All modern Apple Silicon iPhones (A12 through A18 Pro) are 6-core (2P + 4E) with 128-byte cachelines.
+  profile.total_cpus = 6;
+  profile.p_cpus = 2;
+  profile.e_cpus = 4;
+  profile.cacheline_size = 128;
+
+  // Match nominal RAM reported by XNU (16 KiB aligned, post-carveout) for the emulated iPhone generation.
+  // iPhone14,7 (iPhone 14, D27AP, A15): 6 GB nominal -> 5,962,661,888 bytes (~5.55 GiB).
+  // iPhone16,* / iPhone17,* (A17/A18): 8 GB nominal -> 8,053,063,680 bytes (~7.50 GiB).
+  // iPhone13,1 / iPhone13,2 / iPhone14,4 / iPhone14,5 (4 GB nominal): 3,962,159,104 bytes.
+  if (major >= 16) {
+    profile.memsize = 8053063680ULL;
+    profile.memsize_usable = 7612661760ULL;
+    profile.p_l1i = 196608;
+    profile.p_l1d = 131072;
+    profile.p_l2 = 16777216;
+    profile.e_l1i = 131072;
+    profile.e_l1d = 65536;
+    profile.e_l2 = 4194304;
+  } else if ((major == 13 && (minor == 1 || minor == 2)) ||
+             (major == 14 && (minor == 4 || minor == 5))) {
+    profile.memsize = 3962159104ULL;
+    profile.memsize_usable = 3724541952ULL;
+  } else {
+    // iPhone 14 (iPhone14,7 / 14,8 / 15,* / 14,2 / 14,3 / 13,3 / 13,4): 6 GB nominal, A15/A16 cache sizes.
+    profile.memsize = 5962661888ULL;
+    profile.memsize_usable = 5611765760ULL;
+    profile.p_l1i = 196608;
+    profile.p_l1d = 131072;
+    profile.p_l2 = 12582912;
+    profile.e_l1i = 131072;
+    profile.e_l1d = 65536;
+    profile.e_l2 = 4194304;
+  }
+  return profile;
+}
+
 }  // namespace idroid::identity

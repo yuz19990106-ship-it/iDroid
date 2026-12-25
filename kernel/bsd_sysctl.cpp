@@ -61,13 +61,36 @@ struct Entry {
   Getter get;
 };
 
-int ncpu() { return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)); }
+int ncpu() {
+  const auto& hp = identity::hardware_profile();
+  if (hp.active) return hp.total_cpus;
+  return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF));
+}
+int perf0_cpus() {
+  const auto& hp = identity::hardware_profile();
+  return hp.active ? hp.p_cpus : cpu_topo::info().p_cpus;
+}
+int perf1_cpus() {
+  const auto& hp = identity::hardware_profile();
+  return hp.active ? hp.e_cpus : cpu_topo::info().e_cpus;
+}
+bool has_perflevel1() {
+  const auto& hp = identity::hardware_profile();
+  return hp.active ? (hp.e_cpus > 0) : cpu_topo::info().heterogeneous;
+}
 int hwcap(unsigned long bit) { return (getauxval(AT_HWCAP) & bit) != 0 ? 1 : 0; }
 int hwcap2(unsigned long bit) { return (getauxval(AT_HWCAP2) & bit) != 0 ? 1 : 0; }
 int64_t memsize() {
+  const auto& hp = identity::hardware_profile();
+  if (hp.active) return static_cast<int64_t>(hp.memsize);
   struct sysinfo si;
   sysinfo(&si);
   return static_cast<int64_t>(si.totalram) * si.mem_unit;
+}
+int64_t memsize_usable() {
+  const auto& hp = identity::hardware_profile();
+  if (hp.active) return static_cast<int64_t>(hp.memsize_usable);
+  return memsize() * 94 / 100;
 }
 
 Value str(const char* s) { return {T::kStr, s}; }
@@ -217,6 +240,8 @@ const Entry kEntries[] = {
     {"hw.usermem", {6, 6}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
     {"hw.pagesize", {6, 7}, [] { return i64(16384); }},
     {"hw.memsize", {6, 24}, [] { return i64(memsize()); }},
+    {"hw.memsize_usable", {0}, [] { return i64(memsize_usable()); }},
+    {"hw.packages", {0}, [] { return i32(1); }},
     {"hw.availcpu", {6, 25}, [] { return i32(ncpu()); }},
     {"hw.activecpu", {0}, [] { return i32(ncpu()); }},
     {"hw.physicalcpu", {0}, [] { return i32(ncpu()); }},
@@ -229,32 +254,32 @@ const Entry kEntries[] = {
     {"hw.cpufamily", {0}, [] { return i32(static_cast<int32_t>(loader::is_macos() ? 0x1b588bb3u : 0xda33d83du)); }},
     {"hw.cpusubfamily", {0}, [] { return i32(2); }},
     {"hw.cachelinesize", {0}, [] { return i64(128); }},
-    {"hw.l1icachesize", {0}, [] { return i64(131072); }},
-    {"hw.l1dcachesize", {0}, [] { return i64(65536); }},
-    {"hw.l2cachesize", {0}, [] { return i64(4194304); }},
+    {"hw.l1icachesize", {0}, [] { return i64(identity::hardware_profile().e_l1i); }},
+    {"hw.l1dcachesize", {0}, [] { return i64(identity::hardware_profile().e_l1d); }},
+    {"hw.l2cachesize", {0}, [] { return i64(identity::hardware_profile().e_l2); }},
     {"hw.tbfrequency", {0}, [] { return i64(commpage::kFrequency); }},
     {"hw.pagesize32", {0}, [] { return i64(16384); }},
     {"hw.targettype", {0}, [] { return str(loader::is_macos() ? "J313" : identity::get().target_type); }},
     {"hw.product", {0}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().machine); }},
-    {"hw.nperflevels", {0}, [] { return i32(cpu_topo::info().heterogeneous ? 2 : 1); }},
+    {"hw.nperflevels", {0}, [] { return i32(has_perflevel1() ? 2 : 1); }},
     {"hw.perflevel0.name", {0}, [] { return str("Performance"); }},
-    {"hw.perflevel0.physicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-    {"hw.perflevel0.logicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-    {"hw.perflevel0.physicalcpu_max", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-    {"hw.perflevel0.logicalcpu_max", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-    {"hw.perflevel0.cpusperl2", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-    {"hw.perflevel0.l1icachesize", {0}, [] { return i32(131072); }},
-    {"hw.perflevel0.l1dcachesize", {0}, [] { return i32(65536); }},
-    {"hw.perflevel0.l2cachesize", {0}, [] { return i32(4194304); }},
+    {"hw.perflevel0.physicalcpu", {0}, [] { return i32(perf0_cpus()); }},
+    {"hw.perflevel0.logicalcpu", {0}, [] { return i32(perf0_cpus()); }},
+    {"hw.perflevel0.physicalcpu_max", {0}, [] { return i32(perf0_cpus()); }},
+    {"hw.perflevel0.logicalcpu_max", {0}, [] { return i32(perf0_cpus()); }},
+    {"hw.perflevel0.cpusperl2", {0}, [] { return i32(perf0_cpus()); }},
+    {"hw.perflevel0.l1icachesize", {0}, [] { return i32(identity::hardware_profile().p_l1i); }},
+    {"hw.perflevel0.l1dcachesize", {0}, [] { return i32(identity::hardware_profile().p_l1d); }},
+    {"hw.perflevel0.l2cachesize", {0}, [] { return i32(identity::hardware_profile().p_l2); }},
     {"hw.perflevel1.name", {0}, [] { return str("Efficiency"); }},
-    {"hw.perflevel1.physicalcpu", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
-    {"hw.perflevel1.logicalcpu", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
-    {"hw.perflevel1.physicalcpu_max", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
-    {"hw.perflevel1.logicalcpu_max", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
-    {"hw.perflevel1.cpusperl2", {0}, [] { return i32(cpu_topo::info().e_cpus); }},
-    {"hw.perflevel1.l1icachesize", {0}, [] { return i32(131072); }},
-    {"hw.perflevel1.l1dcachesize", {0}, [] { return i32(65536); }},
-    {"hw.perflevel1.l2cachesize", {0}, [] { return i32(4194304); }},
+    {"hw.perflevel1.physicalcpu", {0}, [] { return i32(perf1_cpus()); }},
+    {"hw.perflevel1.logicalcpu", {0}, [] { return i32(perf1_cpus()); }},
+    {"hw.perflevel1.physicalcpu_max", {0}, [] { return i32(perf1_cpus()); }},
+    {"hw.perflevel1.logicalcpu_max", {0}, [] { return i32(perf1_cpus()); }},
+    {"hw.perflevel1.cpusperl2", {0}, [] { return i32(perf1_cpus()); }},
+    {"hw.perflevel1.l1icachesize", {0}, [] { return i32(identity::hardware_profile().e_l1i); }},
+    {"hw.perflevel1.l1dcachesize", {0}, [] { return i32(identity::hardware_profile().e_l1d); }},
+    {"hw.perflevel1.l2cachesize", {0}, [] { return i32(identity::hardware_profile().e_l2); }},
     {"vm.memory_pressure", {0}, [] { return i32(proc::memorystatus_level() < 25 ? 1 : 0); }},
     {"kern.memorystatus_vm_pressure_level", {0}, [] {
       int32_t lvl = proc::memorystatus_level();
@@ -277,7 +302,8 @@ const Entry kEntries[] = {
     {"vm.vm_page_free_target", {0}, [] { return i32(4000); }},
     {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},
     {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }},
-    {"machdep.cpu.brand_string", {0}, [] { return str(loader::is_macos() ? "Apple M1" : "Apple Silicon"); }},
+    // Real iOS XNU does not expose machdep.cpu.brand_string (returns ENOENT); only macOS does.
+    {"machdep.cpu.brand_string", {0}, [] { return str(loader::is_macos() ? "Apple M1" : nullptr); }},
     {"machdep.wake_abstime", {0}, [] { return i64(0); }},
     {"machdep.wake_conttime", {0}, [] { return i64(0); }},
     {"security.mac.amfi.developer_mode_status", {0}, [] { return i32(path::stealth_active() ? 0 : 1); }},
@@ -291,7 +317,7 @@ constexpr int kSyntheticBase = 0x1000;  // OIDs {kSyntheticBase + index}
 
 bool entry_visible(const Entry& e) {
   if (path::stealth_active() && strncmp(e.name, "kern.idroid.", 12) == 0) return false;
-  return cpu_topo::info().heterogeneous || strncmp(e.name, "hw.perflevel1.", 14) != 0;
+  return has_perflevel1() || strncmp(e.name, "hw.perflevel1.", 14) != 0;
 }
 
 const Entry* by_name(const char* n, size_t len) {
@@ -787,6 +813,9 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     if (nl == sizeof(kIfCountName) - 1 && !memcmp(nm, kIfCountName, nl)) {
       return reply_oid(kIfCountOid, sizeof kIfCountOid);
     }
+    if (path::stealth_active() && nl >= 11 && !memcmp(nm, "net.idroid.", 11)) {
+      return Sys::fail(d::ENOENT_);
+    }
     if (nl == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, nl)) {
       int oid = kResolve4Oid;
       return reply_oid(&oid, sizeof oid);
@@ -890,6 +919,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
   if (nlen && (!a[0] || !copy_in(nm, a[0], nlen))) return Sys::fail(d::EFAULT_);
   if (a[1] == sizeof(kIfCountName) - 1 && !memcmp(nm, kIfCountName, a[1]))
     return net_mib(kIfCountOid, 5, a[2], a[3]);
+  if (path::stealth_active() && a[1] >= 11 && !memcmp(nm, "net.idroid.", 11))
+    return Sys::fail(d::ENOENT_);
   if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);
   if (a[1] == sizeof(kDns4Name) - 1 && !memcmp(nm, kDns4Name, a[1])) return dns4(a);
   if (a[1] == sizeof(kProcCpuTypeName) - 1 && !memcmp(nm, kProcCpuTypeName, a[1]))
