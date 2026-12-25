@@ -32,7 +32,9 @@
 #include "avc.h"
 #include "iokit.h"
 #include "commpage.h"
+#include "cpu_topo.h"
 #include "darwin.h"
+#include "identity.h"
 #include "ipc.h"
 #include "home_cores.h"
 #include "isa_compat.h"
@@ -1229,6 +1231,28 @@ ThreadHost* thread_prepare() {
   th->qos_policy_state = 0;
   th->nice_delta = INT32_MIN;
   th->nice_lock = 0;
+  static std::atomic<uint32_t> threads{0};
+  const uint32_t seq = threads.fetch_add(1);
+  const auto& hp = identity::hardware_profile();
+  if (hp.active && hp.total_cpus > 0) {
+    cpu_topo::Info vtopo{};
+    vtopo.total = hp.total_cpus;
+    vtopo.e_cpus = hp.e_cpus;
+    vtopo.p_cpus = hp.p_cpus > 0 ? hp.p_cpus : hp.total_cpus;
+    vtopo.heterogeneous = hp.e_cpus > 0 && hp.p_cpus > 0;
+    CPU_ZERO(&vtopo.all_mask);
+    CPU_ZERO(&vtopo.e_mask);
+    CPU_ZERO(&vtopo.p_mask);
+    for (int c = 0; c < vtopo.total && c < CPU_SETSIZE; ++c) {
+      CPU_SET(c, &vtopo.all_mask);
+      if (vtopo.heterogeneous && c < vtopo.e_cpus) CPU_SET(c, &vtopo.e_mask);
+      else CPU_SET(c, &vtopo.p_mask);
+    }
+    th->cpu_register = cpu_topo::cpu_register(vtopo, cpu_topo::thread_cpu(vtopo, seq));
+  } else {
+    const auto& topo = cpu_topo::info();
+    th->cpu_register = cpu_topo::cpu_register(topo, cpu_topo::thread_cpu(topo, seq));
+  }
   g_tls_th = th;
   live_add(th);
   stack_t ss{};
