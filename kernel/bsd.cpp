@@ -4479,22 +4479,29 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
                 const char* decision_path = target;
                 if (is_test_existence && sandbox::normalize_guest_path(target, norm, sizeof norm))
                   decision_path = norm;
-                const sandbox::CheckResult sb_check = sandbox::check_path_for_pid(
-                    target_pid, decision_path, is_write, is_test_existence && identity::ios());
-                switch (sb_check) {
-                  case sandbox::CheckResult::kAllow:
-                    result = 0;
-                    break;
-                  case sandbox::CheckResult::kDeny:
-                    if (is_test_existence && sandbox::is_app_sandbox_probe_path(decision_path)) {
-                      return Sys::fail(d::EPERM_);
-                    }
-                    result = 1;
-                    break;
-                  case sandbox::CheckResult::kNoSuchProcess:
-                    return Sys::fail(d::ESRCH_);
-                  case sandbox::CheckResult::kUnsupported:
-                    return Sys::fail(d::ENOTSUP_);
+                // [idroid-custom:stealth] Deny hidden jailbreak/emulation paths on raw Sandbox probes.
+                if (path::stealth_active() &&
+                    (path::stealth_path_hidden(decision_path) || path::stealth_path_hidden(gpth))) {
+                  if (is_test_existence) return Sys::fail(d::EPERM_);
+                  result = 1;
+                } else {
+                  const sandbox::CheckResult sb_check = sandbox::check_path_for_pid(
+                      target_pid, decision_path, is_write, is_test_existence && identity::ios());
+                  switch (sb_check) {
+                    case sandbox::CheckResult::kAllow:
+                      result = 0;
+                      break;
+                    case sandbox::CheckResult::kDeny:
+                      if (is_test_existence && sandbox::is_app_sandbox_probe_path(decision_path)) {
+                        return Sys::fail(d::EPERM_);
+                      }
+                      result = 1;
+                      break;
+                    case sandbox::CheckResult::kNoSuchProcess:
+                      return Sys::fail(d::ESRCH_);
+                    case sandbox::CheckResult::kUnsupported:
+                      return Sys::fail(d::ENOTSUP_);
+                  }
                 }
               }
             }

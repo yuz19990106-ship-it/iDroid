@@ -2,3 +2,12 @@
 /build/
 __pycache__/
 .DS_Store
+
+# [idroid-custom] Protect local signing keys, FairPlay snapshots, and test artifacts
+*.keystore
+*.jks
+*.p12
+*.apk
+*.png
+.env
+fp_work/

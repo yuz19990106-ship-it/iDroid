@@ -1,0 +1,111 @@
+name: Sync Upstream (tiann/iDroid)
+
+on:
+  schedule:
+    # Daily at 10:00 Beijing time (02:00 UTC)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      open_pr_if_clean:
+        description: 'Open/update a sync PR when upstream merges cleanly into main'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync upstream main -> upstream-main
+        id: sync
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/tiann/iDroid.git || true
+          git fetch upstream main --tags --prune
+          git fetch origin main upstream-main --prune || true
+
+          UP_SHA=$(git rev-parse upstream/main)
+          git branch -f upstream-main "$UP_SHA"
+          git push origin upstream-main
+
+          AHEAD=$(git rev-list --count origin/main..upstream/main)
+          echo "up_sha=$UP_SHA" >> "$GITHUB_OUTPUT"
+          echo "up_short=$(git rev-parse --short "$UP_SHA")" >> "$GITHUB_OUTPUT"
+          echo "ahead=$AHEAD" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Upstream Sync Summary (\`tiann/iDroid@main\`)"
+            echo "- Upstream HEAD: \`$(git rev-parse --short "$UP_SHA")\` (\`$UP_SHA\`)"
+            echo "- Commits ahead of \`main\`: **$AHEAD**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$AHEAD" -eq 0 ]; then
+            echo "clean=none" >> "$GITHUB_OUTPUT"
+            echo "Already up to date with upstream." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          {
+            echo ""
+            echo "### New Upstream Commits (up to 40)"
+            echo '```text'
+            git log --oneline -n 40 origin/main..upstream/main
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if git merge-tree --write-tree origin/main upstream/main >/dev/null 2>&1; then
+            echo "clean=true" >> "$GITHUB_OUTPUT"
+            echo "Merge check: **CLEAN** (no conflicts with \`main\`)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "clean=false" >> "$GITHUB_OUTPUT"
+            CONFLICTS=$(git merge-tree --write-tree --name-only origin/main upstream/main | grep '^CONFLICT' || true)
+            {
+              echo "Merge check: **CONFLICTS DETECTED** (manual resolution needed, check \`CUSTOM_PATCHES.md\`):"
+              echo '```text'
+              echo "$CONFLICTS"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Create or update sync PR when clean
+        if: >-
+          steps.sync.outputs.ahead != '0' &&
+          steps.sync.outputs.clean == 'true' &&
+          (github.event_name == 'schedule' || inputs.open_pr_if_clean == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="sync/upstream-main"
+          git checkout -B "$BRANCH" origin/main
+          git merge --no-ff upstream/main -m "Merge upstream tiann/iDroid main (${{ steps.sync.outputs.up_short }}) into main"
+          git push --force-with-lease origin "$BRANCH"
+
+          EXISTING=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          BODY="Automated upstream sync from \`tiann/iDroid@main\` (\`${{ steps.sync.outputs.up_short }}\`, **${{ steps.sync.outputs.ahead }}** new commits).
+
+          - Clean merge verified with \`git merge-tree\`.
+          - Please verify custom hooks listed in \`CUSTOM_PATCHES.md\` before merging."
+
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "chore: sync upstream tiann/iDroid (${{ steps.sync.outputs.up_short }})" --body "$BODY"
+          else
+            gh pr create --base main --head "$BRANCH" \
+              --title "chore: sync upstream tiann/iDroid (${{ steps.sync.outputs.up_short }})" \
+              --body "$BODY"
+          fi
