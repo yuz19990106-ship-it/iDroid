@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -3775,6 +3776,42 @@ parse_manifest_plist_targets(const char *root_real, target_list_t *tl)
 	return RW_FPDEC_OK;
 }
 
+static bool
+should_recurse_bundle_subdir(const char *name)
+{
+	if (name == NULL || name[0] == '\0' || name[0] == '.') return false;
+	if (strcmp(name, "Frameworks") == 0 ||
+	    strcmp(name, "PlugIns") == 0 ||
+	    strcmp(name, "Extensions") == 0 ||
+	    strcmp(name, "AppClips") == 0 ||
+	    strcmp(name, "Watch") == 0 ||
+	    strcmp(name, "XPCServices") == 0 ||
+	    strcmp(name, "SharedFrameworks") == 0 ||
+	    strcmp(name, "Helpers") == 0 ||
+	    strcmp(name, "Contents") == 0 ||
+	    strcmp(name, "Versions") == 0 ||
+	    strcmp(name, "A") == 0 ||
+	    strcmp(name, "Current") == 0) {
+		return true;
+	}
+	return ends_with(name, ".app") ||
+	       ends_with(name, ".appex") ||
+	       ends_with(name, ".framework") ||
+	       ends_with(name, ".xpc") ||
+	       ends_with(name, ".plugin") ||
+	       ends_with(name, ".kext");
+}
+
+static bool
+bundle_has_top_sc_info(const char *bundle_path)
+{
+	char sc_path[PATH_MAX];
+	int n = snprintf(sc_path, sizeof(sc_path), "%s/SC_Info", bundle_path);
+	if (n <= 0 || (size_t)n >= sizeof(sc_path)) return false;
+	struct stat st;
+	return lstat(sc_path, &st) == 0 && !S_ISLNK(st.st_mode) && S_ISDIR(st.st_mode);
+}
+
 static rw_fpdec_err_t
 walk_bundle_dir_recursive(const char *root_real, const char *cur_dir, unsigned depth, target_list_t *tl)
 {
@@ -3793,6 +3830,8 @@ walk_bundle_dir_recursive(const char *root_real, const char *cur_dir, unsigned d
 	while ((de = readdir(d)) != NULL) {
 		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
 		if (strcmp(de->d_name, "__MACOSX") == 0) continue;
+		bool is_sc_info = (strcmp(de->d_name, "SC_Info") == 0);
+		if (!is_sc_info && !should_recurse_bundle_subdir(de->d_name)) continue;
 		char child[PATH_MAX];
 		int n = snprintf(child, sizeof(child), "%s/%s", cur_real, de->d_name);
 		if (n <= 0 || (size_t)n >= sizeof(child)) continue;
@@ -3800,7 +3839,7 @@ walk_bundle_dir_recursive(const char *root_real, const char *cur_dir, unsigned d
 		if (lstat(child, &cst) != 0 || S_ISLNK(cst.st_mode)) continue;
 		if (!S_ISDIR(cst.st_mode)) continue;
 
-		if (strcmp(de->d_name, "SC_Info") == 0) {
+		if (is_sc_info) {
 			DIR *sd = opendir_nofollow_cloexec(child);
 			if (sd != NULL) {
 				struct dirent *sde;
@@ -4253,6 +4292,10 @@ cmd_scan_installed(const char *apps_root, const rw_fpdec_cred_t *creds, size_t c
 			if (lstat(entry, &est) != 0 || S_ISLNK(est.st_mode) || !S_ISDIR(est.st_mode)) continue;
 
 			if (ends_with(rde->d_name, ".app")) {
+				if (!bundle_has_top_sc_info(entry)) {
+					stats.bundles_scanned++;
+					continue;
+				}
 				(void)process_bundle(entry, creds, cred_count, resign, dry_run, backend, &stats, as_json, &first_item);
 				continue;
 			}
@@ -4265,6 +4308,10 @@ cmd_scan_installed(const char *apps_root, const rw_fpdec_cred_t *creds, size_t c
 				char app_path[PATH_MAX];
 				int an = snprintf(app_path, sizeof(app_path), "%s/%s", entry, ude->d_name);
 				if (an <= 0 || (size_t)an >= sizeof(app_path)) continue;
+				if (!bundle_has_top_sc_info(app_path)) {
+					stats.bundles_scanned++;
+					continue;
+				}
 				(void)process_bundle(app_path, creds, cred_count, resign, dry_run, backend, &stats, as_json, &first_item);
 			}
 			closedir(ud);
@@ -4348,6 +4395,10 @@ main(int argc, char **argv)
 	if (modes != 1) {
 		usage();
 		return 2;
+	}
+
+	if (mode_scan) {
+		(void)setpriority(PRIO_PROCESS, 0, 10);
 	}
 
 	if (mode_stamp_teamid != NULL) {

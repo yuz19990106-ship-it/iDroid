@@ -4440,7 +4440,9 @@ struct FairPlayAutoDecrypt {
 		rw_fpdec_debounce_t deb;
 		rw_fpdec_debounce_init(&deb);
 
-		/* One-shot startup marker sync + pending installd reqs + startup scan ONLY if credentials exist */
+		/* One-shot startup marker sync + pending installd reqs; defer boot scan so it
+		 * never competes with launchd/SpringBoard during iOS boot. */
+		int64_t boot_scan_due_ms = 0;
 		{
 			std::vector<std::string> sels;
 			size_t ccnt = list_credentials(sels);
@@ -4448,14 +4450,15 @@ struct FairPlayAutoDecrypt {
 			sync_armed_marker(ccnt, bok);
 			(void)process_pending_requests();
 			if (rw_fpdec_should_spawn_scan(ccnt, bok)) {
-				(void)run_scan_sync("boot");
-				rw_fpdec_debounce_on_scan_done(&deb, rw_ani_monotonic_ms());
+				boot_scan_due_ms = rw_ani_monotonic_ms() + 30000LL;
 			}
 		}
 
 		while (!g_stop) {
-			int64_t wait_ms = rw_fpdec_debounce_next_timeout_ms(&deb, rw_ani_monotonic_ms());
+			int64_t now_ms = rw_ani_monotonic_ms();
+			int64_t wait_ms = rw_fpdec_debounce_next_timeout_ms(&deb, now_ms);
 			if (wait_ms == 0) {
+				boot_scan_due_ms = 0;
 				if (cred_fd < 0) {
 					ensure_cred_dir();
 					cred_fd = open_evtonly_dir(cred_dir);
@@ -4468,6 +4471,23 @@ struct FairPlayAutoDecrypt {
 				(void)run_scan_sync("kqueue");
 				rw_fpdec_debounce_on_scan_done(&deb, rw_ani_monotonic_ms());
 				continue;
+			}
+			if (boot_scan_due_ms > 0) {
+				int64_t rem_ms = boot_scan_due_ms - now_ms;
+				if (rem_ms <= 0) {
+					boot_scan_due_ms = 0;
+					std::vector<std::string> sels;
+					size_t ccnt = list_credentials(sels);
+					bool bok = (access(fpdec_bin.c_str(), X_OK) == 0);
+					if (rw_fpdec_should_spawn_scan(ccnt, bok)) {
+						(void)run_scan_sync("boot");
+						rw_fpdec_debounce_on_scan_done(&deb, rw_ani_monotonic_ms());
+					}
+					continue;
+				}
+				if (wait_ms < 0 || rem_ms < wait_ms) {
+					wait_ms = rem_ms;
+				}
 			}
 			struct timespec wait_ts;
 			const struct timespec *ts_ptr = NULL;
