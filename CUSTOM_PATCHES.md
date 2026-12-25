@@ -50,5 +50,5 @@
 
 ### 4. GitHub Actions 与固定签名
 - `.github/workflows/sync-upstream.yml`：每日定时 / 手动同步 `tiann/iDroid:main` → `upstream-main`，自动检测冲突并在无冲突时提同步 PR
-- `.github/workflows/apk.yml`：已接入仓库 Secret `ANDROID_KEYSTORE`（与当前手机已装 APK 同签名，支持 `adb install -r` 无损覆盖升级）
-- 上游专属工作流（`Issues`、`Mac retry`、`PR hygiene`、`PR Review`、`Site`、`Docker`）已在 GitHub 仓库层面直接禁用（零文件改动，不引入后续合并冲突）
+- `.github/workflows/build-custom-apk.yml`：纯 `ubuntu-24.04` 完整自动出包流（免 `xcode-27` 自托管 Mac）：实时编译 `libikernel.so`、`libfwprep.so`、`libsapd.so` 与最新 Android App 代码，自动拉取上游 `tiann/iDroid` `beta` APK 的最新 GPU 库/驱动与基础 iOS 组件，并叠加 `prebuilt-store` Release 中的自研 App Store 守护进程，用仓库 Secret `ANDROID_KEYSTORE` 同签名打包并发布至 `custom-beta` Pre-release（支持手机 `adb install -r` 无损覆盖升级）
+- 上游专属工作流（`APK`、`Issues`、`Mac retry`、`PR hygiene`、`PR Review`、`Site`、`Docker`）已在 GitHub 仓库层面直接禁用（零文件改动，不引入后续合并冲突）

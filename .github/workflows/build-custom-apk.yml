@@ -1,0 +1,247 @@
+name: Build Custom APK (Ubuntu)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - 'site/**'
+      - '**/*.md'
+      - '.github/workflows/sync-upstream.yml'
+      - '.github/workflows/site.yml'
+      - '.github/workflows/issues.yml'
+      - '.github/workflows/pr-review.yml'
+      - '.github/workflows/docker.yml'
+      - '.github/workflows/cache-prune.yml'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - 'site/**'
+      - '**/*.md'
+      - '.github/workflows/sync-upstream.yml'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Upstream tiann/iDroid release tag to source GPU libs & iOS guest bundles from'
+        type: string
+        default: 'beta'
+
+concurrency:
+  group: custom-apk-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: write
+
+env:
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Android NDK, Platform 37, CMake & Ninja
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ -d "$NDK" ] || yes | "$SDKMANAGER" "ndk;$NDK_VERSION" >/dev/null
+          test -d "$NDK"
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+          JAR="$ANDROID_HOME/platforms/android-37.0/android.jar"
+          [ -f "$JAR" ] || yes | "$SDKMANAGER" "platforms;android-37.0" >/dev/null
+          test -f "$JAR"
+          command -v cmake >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q cmake; }
+          command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
+
+      - name: Setup Go for fwprep
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+
+      - name: Build ikernel (Android arm64)
+        run: scripts/build.sh
+
+      - name: Build fwprep (Android arm64)
+        run: scripts/build-fwprep.sh android
+
+      - name: Cache sapd (Rust + Unicorn)
+        uses: actions/cache@v6
+        with:
+          path: |
+            work/unicorn-2.1.4.tar.gz
+            build/unicorn/android
+            tools/sapd/target
+          key: custom-sapd-linux-${{ hashFiles('scripts/build-sapd.sh', 'tools/sapd/Cargo.lock', 'tools/sapd/patches/**', 'tools/sapd/build.rs', 'tools/sapd/src/**') }}
+          restore-keys: custom-sapd-linux-
+
+      - name: Build sapd (App Store SAP signer)
+        run: |
+          rustup target add aarch64-linux-android
+          JOBS=$(nproc) scripts/build-sapd.sh android
+
+      - name: Download upstream GPU & iOS guest assets + custom store daemons
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UP_TAG: ${{ inputs.upstream_tag || 'beta' }}
+        run: |
+          mkdir -p work/upstream work/store
+          echo "Downloading upstream tiann/iDroid (${UP_TAG}) APK..."
+          curl -fSL -o work/upstream/iDroid-beta.apk \
+            "https://github.com/tiann/iDroid/releases/download/${UP_TAG}/iDroid-beta.apk"
+          unzip -q work/upstream/iDroid-beta.apk -d work/upstream/unpacked
+
+          echo "Downloading custom guest-store-prebuilt.tar.gz..."
+          gh release download prebuilt-store \
+            --repo "${{ github.repository }}" \
+            --pattern "guest-store-prebuilt.tar.gz" \
+            --dir work/store
+          tar -xzf work/store/guest-store-prebuilt.tar.gz -C work/store
+
+      - name: Prepare fixed signing key
+        id: key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          mkdir -p build
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 --decode > build/debug.keystore
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANDROID_KEYSTORE secret not set; generating ephemeral key"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assemble, align, sign, and verify APK
+        id: apk
+        run: |
+          set -e
+          SDK="$ANDROID_HOME"
+          JAR="$SDK/platforms/android-37.0/android.jar"
+          BT_VERSION="$(ls "$SDK/build-tools" | sort -V | tail -1)"
+          BT="$SDK/build-tools/$BT_VERSION"
+          AAPT2="$BT/aapt2"
+          D8="$BT/d8"
+          ZIPALIGN="$BT/zipalign"
+          APKSIGNER="$BT/apksigner"
+
+          VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --exclude 'v*-custom-*' 2>/dev/null | sed 's/^v//')"
+          [ -n "$VERSION_NAME" ] || VERSION_NAME="0.12.0-$(git rev-parse --short HEAD)"
+          VERSION_NAME="${VERSION_NAME}-custom"
+          VERSION_CODE="$(git rev-list --count HEAD)"
+          echo "version=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+          O=build/apk
+          rm -rf "$O" && mkdir -p "$O/classes" "$O/hidden-classes" "$O/dex" "$O/gen" "$O/lib/arm64-v8a" "$O/assets"
+
+          # 1. Compile Android resources & Java sources from this repo
+          "$AAPT2" compile --dir app/res -o "$O/res.zip"
+          "$AAPT2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+            --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
+          if [ -d app/hidden-api ]; then
+            javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/hidden-classes" $(find app/hidden-api -name '*.java')
+          fi
+          JAVAC_CP="$JAR:$O/hidden-classes"
+          for rj in app/libs/runtime/*.jar; do
+            [ -f "$rj" ] && JAVAC_CP="$JAVAC_CP:$rj"
+          done
+          javac --release 8 -Xlint:-options -cp "$JAVAC_CP" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
+          find "$O/classes" -name '*.class' > "$O/dex-args.txt"
+          for rj in app/libs/runtime/*.jar; do
+            [ -f "$rj" ] && printf '%s\n' "$rj" >> "$O/dex-args.txt"
+          done
+          "$D8" --lib "$JAR" --min-api 26 --output "$O/dex" "@$O/dex-args.txt"
+          (cd "$O/dex" && zip -q -j ../base.apk classes*.dex)
+
+          # 2. Copy upstream GPU & Vulkan driver libraries first, then overlay our fresh native binaries
+          cp -a work/upstream/unpacked/lib/arm64-v8a/. "$O/lib/arm64-v8a/"
+
+          CC="$ANDROID_NDK/toolchains/llvm/prebuilt/$(ls "$ANDROID_NDK/toolchains/llvm/prebuilt" | head -1)/bin/aarch64-linux-android29-clang"
+          STRIP="$(dirname "$CC")/llvm-strip"
+
+          cp build/android/ikernel "$O/lib/arm64-v8a/libikernel.so"
+          cp build/android/fwprep "$O/lib/arm64-v8a/libfwprep.so"
+          "$STRIP" -o "$O/lib/arm64-v8a/libsapd.so" build/android/sapd
+          "$CC" -O2 -Wall -Wextra -shared -fPIC -o "$O/lib/arm64-v8a/libidroidpanel.so" app/jni/display.c app/jni/video.c \
+            -landroid -lnativewindow -llog -ldl
+          "$CC" -O2 -Wall -Wextra -fPIE -pie -o "$O/lib/arm64-v8a/libidroidrelay.so" tools/display-relay.c
+          "$CC" -O2 -Wall -Wextra -fPIE -pie -o "$O/lib/arm64-v8a/libidroidkeygrab.so" app/jni/keygrab.c
+
+          # 3. Copy upstream iOS guest assets & Metal bundles, then overlay our custom App Store daemons
+          cp -a work/upstream/unpacked/assets/. "$O/assets/"
+          mkdir -p "$O/assets/daemons"
+          cp -a work/store/daemons/. "$O/assets/daemons/"
+          cp LICENSE "$O/assets/LICENSE"
+          if [ -f tools/sapd/NOTICES.txt ]; then
+            cat tools/sapd/NOTICES.txt >> "$O/assets/NOTICES.txt"
+          fi
+          git rev-parse HEAD > "$O/assets/revision.txt"
+
+          (cd "$O" && zip -q -r base.apk lib assets)
+          "$ZIPALIGN" -f 4 "$O/base.apk" "$O/aligned.apk"
+
+          KS=build/debug.keystore
+          [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
+            -alias debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
+          "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
+          "$APKSIGNER" verify --print-certs "$O/idroid.apk"
+
+          # Sanity check required libraries and daemons
+          unzip -l "$O/idroid.apk" > "$O/contents.txt"
+          for req in \
+            lib/arm64-v8a/libikernel.so \
+            lib/arm64-v8a/libfwprep.so \
+            lib/arm64-v8a/libsapd.so \
+            lib/arm64-v8a/libreims_vgpu.so \
+            lib/arm64-v8a/libgpuhost.so \
+            assets/gpu/reims-graphics.bundle/reims-graphics \
+            assets/daemons/redwood_anisetted \
+            assets/daemons/libidroid_store.dylib; do
+            grep -q "$req\$" "$O/contents.txt" || { echo "::error::Missing $req in APK"; exit 1; }
+          done
+
+          NAME="iDroid-${VERSION_NAME}"
+          mkdir -p out
+          cp "$O/idroid.apk" "out/${NAME}.apk"
+          (cd out && sha256sum "${NAME}.apk" | tee "${NAME}.apk.sha256")
+          echo "apk_name=${NAME}.apk" >> "$GITHUB_OUTPUT"
+          ls -lh out/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: iDroid-${{ steps.apk.outputs.version }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish custom-beta pre-release on main
+        if: github.ref == 'refs/heads/main' && steps.key.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          VER="${{ steps.apk.outputs.version }}"
+          APK="out/${{ steps.apk.outputs.apk_name }}"
+          cp "$APK" out/iDroid-custom-beta.apk
+          (cd out && sha256sum iDroid-custom-beta.apk > iDroid-custom-beta.apk.sha256)
+          NOTES="Automated custom build for \`${SHORT}\` (version \`${VER}\`, code \`${{ steps.apk.outputs.code }}\`).
+
+          - Includes fresh \`libikernel.so\`, \`libfwprep.so\`, \`libsapd.so\`, and Android app classes from \`main\`.
+          - Includes latest upstream GPU libraries (\`libreims_vgpu.so\`, \`libgpuhost.so\`) & Metal bundles + custom App Store / FairPlay daemons.
+          - Signed with fixed \`ANDROID_KEYSTORE\` for lossless \`adb install -r\`."
+
+          if gh release view custom-beta >/dev/null 2>&1; then
+            gh release edit custom-beta --target main --title "iDroid custom beta ${VER}" --notes "$NOTES"
+            gh release upload custom-beta out/iDroid-custom-beta.apk out/iDroid-custom-beta.apk.sha256 --clobber
+          else
+            gh release create custom-beta out/iDroid-custom-beta.apk out/iDroid-custom-beta.apk.sha256 \
+              --prerelease --target main --title "iDroid custom beta ${VER}" --notes "$NOTES"
+          fi
