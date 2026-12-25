@@ -481,10 +481,13 @@ data. Android 12–14 lacks a public address-type API, so these releases use
 the public-address encoding.
 
 An `I` requests Classic discovery. Reports carry the address, Class of Device,
-signed RSSI and UTF-8 name. During a radio search only named devices seen in this search are
-reported, once each. On API 36.1 and later the panel checks the discovery
-transport. Older releases only report the device type, so dual-mode devices
-can be ambiguous. The controller constructs the HCI events locally, including
+signed RSSI and UTF-8 name. The panel reports each named device seen in this
+search once. While waiting for a late name, it keeps a known class and
+rechecks an empty class on updates. If Android omits the optional
+`EXTRA_RSSI`, the panel uses zero as a placeholder unless
+it has a measurement from the same search. On API 36.1 and later it checks
+the discovery transport. Older releases only report the device type, so dual-mode
+devices can be ambiguous. The controller constructs the HCI events locally, including
 the name in Extended Inquiry Result. Inquiry Cancel, Reset, the response
 limit and the guest's deadline all close the inquiry socket.
 
@@ -497,7 +500,10 @@ a local RSSI placeholder of zero. It waits one inquiry interval so Settings
 can subscribe on its first visit. Closing the socket cancels the wait.
 To test radio discovery, put an accessory in discoverable mode before
 opening **Settings → Bluetooth** with Android idle. Look for its name under
-Devices. Leave and reopen the page for another scan.
+Devices. Leave and reopen the page for another scan. After each radio search,
+the `iDroidBluetooth` log counts discovery broadcasts, Classic or dual-mode
+results, those missing RSSI and records sent to the guest. It omits names
+and addresses.
 
 On 24B156, opening **Settings → Bluetooth** enables page scan and starts
 Inquiry in either order. When both are active the controller sends a
@@ -871,6 +877,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `kernel/trap.cpp`, `bsd*.cpp`, `mach.cpp` | trap dispatch; BSD calls, `sysctl`, `proc_info`; Mach traps |
 | `kernel/ipc.cpp`, `mig.cpp` | ports, rights, messages, port sets, timers; MIG routines of kernel objects |
 | `kernel/fileport.cpp`, `pidfd.h` | file descriptor transfer through Mach ports and Android pidfd availability |
+| `kernel/fsevents.cpp` | `/dev/fsevents`: the watchers fseventsd reads directory changes from, and their queues |
 | `kernel/threads.cpp`, `kevent.cpp` | pthreads, the workqueue, semaphores; `kqueue`, `kevent`, workloops |
 | `kernel/proc.cpp`, `shm.cpp`, `vm.cpp`, `memobj.cpp` | processes; the shared arena and its locks; the guest address space; memory entries |
 | `kernel/iokit.cpp`, `iosurface.cpp`, `hostlink.cpp` | IOKit registry and user clients (framebuffer, HID, keybag); IOSurface; the panel link and the audio link |
@@ -890,7 +897,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/cellular/` | the phone's signal in iOS's status bar, as overrides of its data (`scripts/build-cellular.sh`) |
 | `guest/location/` | location daemon: the host's fixes to `locationd` as a simulated location (`scripts/build-location.sh`) |
 | `guest/maps/` | Maps widget snapshot adapter: MapKit draws in-process so Home Screen widgets are not a black surface (`scripts/build-installer.sh`) |
-| `guest/panel/` | Core Motion plugin that publishes Android sensor samples to iOS (`idroid-sensors.dylib`, `scripts/build-installer.sh`) |
+| `guest/panel/` | Core Motion plugin that publishes Android sensor samples to iOS (`idroid-sensors.dylib`), and what SpringBoard draws on a screen that no iPhone has: the status bar and Dynamic Island in line with the camera hole, the Home Screen's layout and icon editing (`idroid-status-bar.dylib`) (`scripts/build-installer.sh`) |
 | `guest/share/` | IPA share sheet, Install app, and read-only Android folder in Files (`scripts/build-installer.sh`) |
 | `gpu/` | hardware rendering: `gpu-host`, patches to `reims-vgpu` and `metal2vulkan`, Metal bundle compat stubs, device records, tests & perf scripts ([gpu/README.md](../gpu/README.md)) |
 | `app/` | the Android app (`dev.idroid.panel`, plain Java + JNI) |

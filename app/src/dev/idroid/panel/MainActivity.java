@@ -199,6 +199,7 @@ public class MainActivity extends Activity {
     private android.widget.FrameLayout macRoot;
     private int lastDensityDpi;
     private MacControls macControls;
+    private KeyboardCapture keyCapture;  // macOS: the whole keyboard while in front
     private TvControls tvControls;
     private ExternalDisplay external;
     private final ReturnKey returnKey = new ReturnKey();
@@ -259,11 +260,18 @@ public class MainActivity extends Activity {
 
             @Override
             public void onFocus(boolean focused) {
-                if (!focused) scheduleKeyRelease();
+                syncKeyCapture();
+                if (!focused) {
+                    scheduleKeyRelease();
+                    if (!panelHasFocus() && panel != null) panel.cancelTouches();
+                }
             }
         });
         macControls = newMacControls();
         all.addView(macControls);
+        keyCapture = new KeyboardCapture(this, (code, down) -> {
+            if (macControls != null) macControls.handleRawKey(code, down);
+        });
         return all;
     }
 
@@ -301,6 +309,7 @@ public class MainActivity extends Activity {
             @Override
             public void onFocus(boolean focused) {
                 inputFocus(resumed && panelHasFocus());
+                if (!panelHasFocus() && panel != null) panel.cancelTouches();
             }
         });
         tvControls = new TvControls(this, content, external::toggle, key -> {
@@ -689,6 +698,16 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (tv) {
+            int code = e.getKeyCode();
+            // Apple TV outputs fixed-level HDMI; let Android handle volume/mute keys from both
+            // the device rocker and external keyboards before forwarding keyboard events to tvOS.
+            if (code == KeyEvent.KEYCODE_VOLUME_UP
+                    || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                    || code == KeyEvent.KEYCODE_VOLUME_MUTE) {
+                return super.dispatchKeyEvent(e);
+            }
+        }
         if (tv && panel != null && panel.showsIos()) {
             int key = TvRemote.key(e.getKeyCode());
             if (key != 0) {
@@ -788,7 +807,14 @@ public class MainActivity extends Activity {
         sound.devicesChanged(this);
     }
 
+    /** The keyboard is macOS's while either of its windows, here or external, has the focus. */
+    private void syncKeyCapture() {
+        if (keyCapture != null)
+            keyCapture.focus(resumed && panelHasFocus() && !isInPictureInPictureMode());
+    }
+
     private void inputFocus(boolean focused) {
+        syncKeyCapture();
         if (watch || mac || link == null) return;
         link.keyboard.focus(focused);
         panel.mouseFocus(focused);
@@ -1382,6 +1408,7 @@ public class MainActivity extends Activity {
         returnKey.cancel();
         inputFocus(false);
         volumeKeys.cancel();
+        if (panel != null) panel.cancelTouches();
         if (bootHelp != null) bootHelp.hide();
         if (performance != null) performance.stop();
         View decor = getWindow().peekDecorView();
@@ -1417,10 +1444,12 @@ public class MainActivity extends Activity {
                 quickActions.show();
             } else floatWatchIfReady();
             applyImmersiveMode();
+            if (panel != null) panel.refreshGestureExclusion();
             maybePinScreen();
         } else {
             returnKey.cancel();
             volumeKeys.cancel();
+            if (!panelHasFocus() && panel != null) panel.cancelTouches();
             if (macControls != null) scheduleKeyRelease();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
         }
@@ -1900,6 +1929,7 @@ public class MainActivity extends Activity {
         self.clear();
         if (Kernel.onEnd == end) Kernel.onEnd = null;
         if (camera != null) { camera.close(); camera = null; }
+        if (keyCapture != null) { keyCapture.stop(); keyCapture = null; }
         if (mac && isFinishing()) ExternalDisplay.setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY);
         super.onDestroy();
     }
