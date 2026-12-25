@@ -2116,8 +2116,37 @@ Sys do_getdirentries64(const uint64_t* a) {
   } else {
     const off_t saved_off = lseek(fd, 0, SEEK_CUR);
     int e = 0;
-    n = bsd_fd::getdirentries64(fd, stage, cap, a[3] ? &base : nullptr, &e);
-    if (n < 0) return Sys::fail(e);
+    const bool do_stealth_filter = path::stealth_active() && have_guest_path;
+    for (;;) {
+      n = bsd_fd::getdirentries64(fd, stage, cap, a[3] ? &base : nullptr, &e);
+      if (n < 0) return Sys::fail(e);
+      if (n == 0 || !do_stealth_filter) break;
+      const size_t dlen = (dev_dir[0] == '/' && dev_dir[1] == '\0') ? 0 : strlen(dev_dir);
+      char g[path::kMax];
+      if (dlen + 2 >= sizeof g) break;
+      if (dlen) memcpy(g, dev_dir, dlen);
+      g[dlen] = '/';
+      const size_t base_len = dlen + 1;
+      size_t rd = 0, wr = 0;
+      bsd_fd::Listed ent;
+      while (rd < static_cast<size_t>(n)) {
+        size_t rec_start = rd;
+        if (!bsd_fd::listed_at(stage, static_cast<size_t>(n), &rd, &ent)) break;
+        size_t rec_len = rd - rec_start;
+        bool drop = false;
+        if (ent.namlen && !bsd_fd::listed_is_dot(ent) && base_len + ent.namlen < sizeof g) {
+          memcpy(g + base_len, ent.name, ent.namlen);
+          g[base_len + ent.namlen] = '\0';
+          if (path::stealth_path_hidden(g)) drop = true;
+        }
+        if (!drop) {
+          if (wr != rec_start) memmove(stage + wr, stage + rec_start, rec_len);
+          wr += rec_len;
+        }
+      }
+      n = static_cast<int64_t>(wr);
+      if (n > 0) break;
+    }
     if (!write_reply(n, base)) {
       if (saved_off >= 0) lseek(fd, saved_off, SEEK_SET);
       return Sys::fail(d::EFAULT_);
@@ -4023,7 +4052,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_getppid: return proc::getppid();
     case B_posix_spawn: return proc::posix_spawn(c, a);
     case B_execve: return proc::execve(c, a);
-    case B_fork: return proc::fork();
+    case B_fork:
+      if (path::stealth_active()) return Sys::fail(d::EPERM_);
+      return proc::fork();
     case B_wait4: case B_wait4_nocancel: return proc::wait4(c, a);
     case B_waitid: case B_waitid_nocancel: return proc::wait_id(c, a);
     case B_pid_suspend: return proc::pid_suspend_resume(static_cast<int32_t>(a[0]), true);

@@ -146,10 +146,12 @@ void on_exec(const char* canonical_exe_path) {
   g_container_manager_entitlement = false;
   g_exe_path[0] = '\0';
   if (!canonical_exe_path || !canonical_exe_path[0]) {
+    path::set_stealth(false);
     proc::set_sandbox_bypass(false);
     return;
   }
 
+  path::set_stealth(path::stealth_would_hide_exe(canonical_exe_path));
   snprintf(g_exe_path, sizeof g_exe_path, "%s", canonical_exe_path);
   load_exception_grants(canonical_exe_path, "com.apple.security.temporary-exception.files.absolute-path.read-only",
                         Access::kReadOnly);
@@ -186,6 +188,7 @@ bool profile_vault_denied(const char* host_path, int fd) {
 bool host_path_denied(const char* host_path, bool need_write) {
   const char* guest = guest_path_from_host(host_path);
   if (!guest) return false;
+  if (need_write && path::stealth_write_denied(guest)) return true;
   if (should_deny_macos_sip_write(d::g_macos_ssv, guest, need_write)) return true;
   if (!g_shared || !g_shared->ready) return false;
   return evaluate_guest_path_denied(guest, need_write);
@@ -193,6 +196,7 @@ bool host_path_denied(const char* host_path, bool need_write) {
 
 bool guest_path_denied(const char* guest_path, bool need_write) {
   if (!guest_path || guest_path[0] != '/') return false;
+  if (need_write && path::stealth_write_denied(guest_path)) return true;
   if (should_deny_macos_sip_write(d::g_macos_ssv, guest_path, need_write)) return true;
   if (!g_shared || !g_shared->ready) return false;
   return evaluate_guest_path_denied(guest_path, need_write);

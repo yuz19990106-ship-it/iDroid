@@ -169,4 +169,12 @@ int unlink_file(const char* name);
 // (the hash in Blobs, a record) where a hard link was denied: body gets the file it stands for.
 bool blob_alias(const char* name, char* body);
 
+// Kernel-level RootHide stealth isolation for third-party apps (hides /var/jb, Sileo,
+// TweakInject, iDroid store daemons, and sandbox-escape probes at syscall level).
+bool stealth_active();
+void set_stealth(bool active);
+bool stealth_would_hide_exe(const char* canonical_exe_path);
+bool stealth_path_hidden(const char* guest_path);
+bool stealth_write_denied(const char* guest_path);
+
 }  // namespace idroid::path

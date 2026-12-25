@@ -280,9 +280,9 @@ const Entry kEntries[] = {
     {"machdep.cpu.brand_string", {0}, [] { return str(loader::is_macos() ? "Apple M1" : "Apple Silicon"); }},
     {"machdep.wake_abstime", {0}, [] { return i64(0); }},
     {"machdep.wake_conttime", {0}, [] { return i64(0); }},
-    {"security.mac.amfi.developer_mode_status", {0}, [] { return i32(1); }},
+    {"security.mac.amfi.developer_mode_status", {0}, [] { return i32(path::stealth_active() ? 0 : 1); }},
     // The package tree survives disabling Sileo. Only the boot option authorizes its service.
-    {"kern.idroid.packages", {0}, [] { return i32(proc::g_sileo_enabled); }},
+    {"kern.idroid.packages", {0}, [] { return i32(path::stealth_active() ? 0 : proc::g_sileo_enabled); }},
     {"kern.idroid.bluetooth", {0}, [] { return i32(bluetooth::socket_path != nullptr); }},
     {"security.mac.sandbox.sentinel", {0}, [] { return str(".sb-00000000"); }},
 };
@@ -290,6 +290,7 @@ constexpr int kCount = sizeof kEntries / sizeof kEntries[0];
 constexpr int kSyntheticBase = 0x1000;  // OIDs {kSyntheticBase + index}
 
 bool entry_visible(const Entry& e) {
+  if (path::stealth_active() && strncmp(e.name, "kern.idroid.", 12) == 0) return false;
   return cpu_topo::info().heterogeneous || strncmp(e.name, "hw.perflevel1.", 14) != 0;
 }
 

@@ -227,6 +227,8 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   if (plen == 0) return darwin::ENOENT_;
   memcpy(pending, guest, plen);
   pending[plen] = 0;
+  if (stealth_active() && pending[0] == '/' && stealth_path_hidden(pending))
+    return darwin::ENOENT_;
   if (g_direct_lookup && !no_link_anywhere &&
       direct_lookup(pending, plen, follow_last, tmp, st_out, have_st)) {
     if (guest_out) memcpy(guest_out, pending, plen + 1);
@@ -364,6 +366,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     if (link[0] == '/') { out[0] = '/'; out[1] = 0; olen = 1; }
     else { olen = saved; out[olen] = 0; if (olen == 0) { out[0] = '/'; out[1] = 0; olen = 1; } }
   }
+  if (stealth_active() && stealth_path_hidden(out)) return darwin::ENOENT_;
   if (guest_out) memcpy(guest_out, out, olen + 1);
   // Device nodes are the host's (null, zero, random, urandom, tty, ...).
   if (strncmp(out, "/dev/", 5) == 0 && olen < kMax) {
@@ -860,6 +863,250 @@ int unlink_file(const char* name) {
   if (!error) return 0;
   errno = error;
   return -1;
+}
+
+namespace {
+
+bool g_stealth_active = false;
+
+bool path_eq_or_prefix(const char* p, const char* prefix) {
+  size_t n = strlen(prefix);
+  return strncmp(p, prefix, n) == 0 && (p[n] == '\0' || p[n] == '/');
+}
+
+bool match_token_ci(std::string_view hay, std::string_view needle) {
+  if (needle.empty() || hay.size() != needle.size()) return false;
+  for (size_t i = 0; i < hay.size(); ++i) {
+    char a = hay[i], b = needle[i];
+    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + ('a' - 'A'));
+    if (b >= 'A' && b <= 'Z') b = static_cast<char>(b + ('a' - 'A'));
+    if (a != b) return false;
+  }
+  return true;
+}
+
+bool read_host_small(const char* host_path, char* buf, size_t cap, size_t* out_len) {
+  *out_len = 0;
+  int fd = open(host_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0) return false;
+  size_t total = 0;
+  while (total + 1 < cap) {
+    ssize_t r = read(fd, buf + total, cap - 1 - total);
+    if (r <= 0) break;
+    total += static_cast<size_t>(r);
+  }
+  close(fd);
+  buf[total] = '\0';
+  *out_len = total;
+  return total > 0;
+}
+
+bool bytes_contain(const char* buf, size_t len, const char* needle) {
+  size_t nlen = strlen(needle);
+  if (nlen == 0 || len < nlen) return false;
+  for (size_t i = 0; i + nlen <= len; ++i) {
+    if (memcmp(buf + i, needle, nlen) == 0) return true;
+  }
+  return false;
+}
+
+bool is_builtin_jb_tool_app(std::string_view app_dir) {
+  static constexpr const char* kTools[] = {
+      "Sileo.app", "Zebra.app", "Filza.app", "NewTerm.app",
+      "TrollStore.app", "iDroidHelper.app", "Cydia.app",
+  };
+  for (const char* t : kTools) {
+    if (match_token_ci(app_dir, t)) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+bool stealth_active() { return g_stealth_active; }
+
+void set_stealth(bool active) { g_stealth_active = active; }
+
+bool stealth_would_hide_exe(const char* canonical_exe_path) {
+  if (!canonical_exe_path || canonical_exe_path[0] != '/') return false;
+  const char* apps_pfx = nullptr;
+  if (strncmp(canonical_exe_path, "/private/var/containers/Bundle/Application/", 43) == 0)
+    apps_pfx = canonical_exe_path + 43;
+  else if (strncmp(canonical_exe_path, "/var/containers/Bundle/Application/", 35) == 0)
+    apps_pfx = canonical_exe_path + 35;
+  else
+    return false;
+
+  const char* uuid_slash = strchr(apps_pfx, '/');
+  if (!uuid_slash || uuid_slash == apps_pfx) return false;
+  const char* app_start = uuid_slash + 1;
+  const char* app_slash = strchr(app_start, '/');
+  if (!app_slash || app_slash <= app_start) return false;
+  std::string_view app_dir(app_start, static_cast<size_t>(app_slash - app_start));
+  if (!app_dir.ends_with(".app")) return false;
+  std::string_view app_stem = app_dir.substr(0, app_dir.size() - 4);
+
+  const char* base = strrchr(canonical_exe_path, '/');
+  std::string_view exe_name(base ? base + 1 : canonical_exe_path);
+
+  // Check container metadata plist to identify Apple first-party apps (com.apple.*).
+  bool is_apple_first_party = false;
+  char meta_host[kMax];
+  size_t container_len = static_cast<size_t>(uuid_slash - canonical_exe_path);
+  char meta_guest[kMax];
+  if (container_len + 64 < sizeof meta_guest) {
+    memcpy(meta_guest, canonical_exe_path, container_len);
+    snprintf(meta_guest + container_len, sizeof meta_guest - container_len,
+             "/.com.apple.mobile_container_manager.metadata.plist");
+    if (to_host(meta_guest, meta_host)) {
+      char mbuf[4096];
+      size_t mlen = 0;
+      if (read_host_small(meta_host, mbuf, sizeof mbuf, &mlen)) {
+        if (bytes_contain(mbuf, mlen, "com.apple.")) is_apple_first_party = true;
+      }
+    }
+  }
+
+  // Optional user override file: /private/var/mobile/Library/Preferences/idroid-hide.conf
+  // Lines:
+  //   MODE=blacklist   -> only hide apps explicitly listed (default: hide all 3rd-party apps)
+  //   !Name            -> unhide / allow jailbreak & tweaks for Name (matches exe or App.app or App)
+  //   Name             -> force hide Name
+  bool blacklist_mode = false;
+  bool explicit_allow = false;
+  bool explicit_hide = false;
+  char conf_host[kMax];
+  if (to_host("/private/var/mobile/Library/Preferences/idroid-hide.conf", conf_host)) {
+    char cbuf[16384];
+    size_t clen = 0;
+    if (read_host_small(conf_host, cbuf, sizeof cbuf, &clen)) {
+      size_t pos = 0;
+      while (pos < clen) {
+        size_t eol = pos;
+        while (eol < clen && cbuf[eol] != '\n' && cbuf[eol] != '\r') ++eol;
+        size_t s = pos, e = eol;
+        while (s < e && (cbuf[s] == ' ' || cbuf[s] == '\t')) ++s;
+        while (e > s && (cbuf[e - 1] == ' ' || cbuf[e - 1] == '\t')) --e;
+        if (e > s && cbuf[s] != '#') {
+          std::string_view line(cbuf + s, e - s);
+          if (line == "MODE=blacklist") {
+            blacklist_mode = true;
+          } else if (line[0] == '!') {
+            std::string_view tok = line.substr(1);
+            if (tok == "*" || match_token_ci(exe_name, tok) ||
+                match_token_ci(app_dir, tok) || match_token_ci(app_stem, tok)) {
+              explicit_allow = true;
+            }
+          } else {
+            if (line == "*" || match_token_ci(exe_name, line) ||
+                match_token_ci(app_dir, line) || match_token_ci(app_stem, line)) {
+              explicit_hide = true;
+            }
+          }
+        }
+        pos = eol;
+        while (pos < clen && (cbuf[pos] == '\n' || cbuf[pos] == '\r')) ++pos;
+      }
+    }
+  }
+
+  if (explicit_allow) return false;
+  if (explicit_hide) return true;
+  if (blacklist_mode) return false;
+  if (is_apple_first_party) return false;
+  if (is_builtin_jb_tool_app(app_dir)) return false;
+  return true;
+}
+
+bool stealth_path_hidden(const char* p) {
+  if (!p || p[0] != '/') return false;
+  static constexpr const char* kHiddenPrefixes[] = {
+      "/var/jb",
+      "/private/var/jb",
+      "/bin/sh",
+      "/bin/bash",
+      "/usr/sbin/sshd",
+      "/usr/bin/ssh",
+      "/usr/libexec/sftp-server",
+      "/etc/apt",
+      "/private/etc/apt",
+      "/Library/MobileSubstrate",
+      "/Library/dpkg",
+      "/var/lib/dpkg",
+      "/private/var/lib/dpkg",
+      "/var/lib/apt",
+      "/private/var/lib/apt",
+      "/var/lib/cydia",
+      "/private/var/lib/cydia",
+      "/var/cache/apt",
+      "/private/var/cache/apt",
+      "/var/log/syslog",
+      "/private/var/log/syslog",
+      "/var/log/redwood_fpdec.log",
+      "/private/var/log/redwood_fpdec.log",
+      "/Applications/Cydia.app",
+      "/Applications/Sileo.app",
+      "/Applications/Zebra.app",
+      "/Applications/Filza.app",
+      "/Applications/FakeCarrier.app",
+      "/Applications/Icy.app",
+      "/Applications/IntelliScreen.app",
+      "/Applications/MxTube.app",
+      "/Applications/RockApp.app",
+      "/Applications/SBSettings.app",
+      "/Applications/WinterBoard.app",
+      "/Applications/blackra1n.app",
+      "/var/hakios",
+      "/private/var/hakios",
+      "/var/hakios_sapd",
+      "/private/var/hakios_sapd",
+      "/var/idroid",
+      "/private/var/idroid",
+      "/usr/libexec/libidroid_store.dylib",
+      "/private/var/tmp/appstore_diag.log",
+      "/private/var/tmp/store_console.log",
+      "/private/var/tmp/akd_gsa_diag.log",
+      "/private/var/tmp/rw_storefront.txt",
+      "/var/tmp/appstore_diag.log",
+      "/var/tmp/store_console.log",
+      "/var/tmp/akd_gsa_diag.log",
+      "/var/tmp/rw_storefront.txt",
+      "/private/var/containers/Bundle/Application/.rw_fpdec_armed",
+      "/var/containers/Bundle/Application/.rw_fpdec_armed",
+      "/.installed_dopamine",
+      "/.procursus_strapped",
+      "/.bootstrapped_electra",
+      "/.cydia_no_stash",
+  };
+  for (const char* pfx : kHiddenPrefixes) {
+    if (path_eq_or_prefix(p, pfx)) return true;
+  }
+  if (strncmp(p, "/usr/libexec/redwood_", 21) == 0 ||
+      strncmp(p, "/usr/libexec/idroid-", 20) == 0) {
+    return true;
+  }
+  if (strstr(p, "/Sileo.app") != nullptr ||
+      strstr(p, "/.rw_fpdec_armed") != nullptr) {
+    return true;
+  }
+  return false;
+}
+
+bool stealth_write_denied(const char* p) {
+  if (!g_stealth_active || !p || p[0] != '/') return false;
+  if (path_eq_or_prefix(p, "/private/var/mobile") ||
+      path_eq_or_prefix(p, "/var/mobile") ||
+      path_eq_or_prefix(p, "/private/var/tmp") ||
+      path_eq_or_prefix(p, "/var/tmp") ||
+      path_eq_or_prefix(p, "/tmp") ||
+      path_eq_or_prefix(p, "/private/var/containers/Data") ||
+      path_eq_or_prefix(p, "/var/containers/Data") ||
+      path_eq_or_prefix(p, "/private/var/containers/Shared") ||
+      path_eq_or_prefix(p, "/var/containers/Shared") ||
+      path_eq_or_prefix(p, "/dev")) {
+    return false;
+  }
+  return true;
 }
 
 }  // namespace idroid::path
