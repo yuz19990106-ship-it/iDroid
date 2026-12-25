@@ -1762,8 +1762,9 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         // osfmk/mach/vm_region.h: vm_region_submap_info_64 v0 (16 words) / short (12 words),
         // packed to four-byte alignment.
         uint32_t info[16] = {};
+        const int max_prot = (prot & 4) ? prot : 3;
         info[0] = prot;
-        info[1] = 7;
+        info[1] = static_cast<uint32_t>(max_prot);
         info[2] = 1;
         memcpy(info + 3, &off, 8);
         // Short info omits the four per-page counts.
@@ -1798,7 +1799,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint32_t words = flavor == 9 ? 9 : 8;
       if (cnt < words) words = cnt;
       uint8_t info[36] = {};
-      int32_t v32[5] = {prot, 7, 1 /*VM_INHERIT_COPY*/, shared, 0};
+      const int max_prot = (prot & 4) ? prot : 3;
+      int32_t v32[5] = {prot, max_prot, 1 /*VM_INHERIT_COPY*/, shared, 0};
       memcpy(info, v32, 20);
       if (flavor == 9) memcpy(info + 20, &off, 8);
       else { uint32_t o32 = static_cast<uint32_t>(off); memcpy(info + 20, &o32, 4); }

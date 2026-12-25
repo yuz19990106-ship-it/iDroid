@@ -22,6 +22,7 @@
 #include "lock.h"
 #include "log.h"
 #include "memobj.h"
+#include "path.h"
 #include "proc.h"
 #include "shm.h"
 #include "threads.h"
@@ -2759,7 +2760,10 @@ int host_special_get(int which, uint32_t* name) {
   *name = 0;
   uint32_t id = 0;
   if (which == 1) id = g->host_port;
-  else if (which == 2) id = g->host_priv_port;
+  else if (which == 2) {
+    if (path::stealth_active()) return 5;  // KERN_FAILURE: sandboxed apps cannot hold host_priv
+    id = g->host_priv_port;
+  }
   else if (which > 0 && which < 64) {
     uint64_t key = g->host_special[which];
     id = key ? port_for_key(key) : 0;

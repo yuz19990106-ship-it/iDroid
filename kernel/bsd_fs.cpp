@@ -206,6 +206,10 @@ const VolumeCopy* attached_volume(const Mount& m) {
 
 const Mount& mount_of(const char* guest) {
   if (firmlink_mount(guest)) return kMacData;
+  if (strncmp(guest, "/private/preboot/Cryptexes/OS", 29) == 0 &&
+      (guest[29] == 0 || guest[29] == '/')) {
+    guest = "/System/Cryptexes/OS";
+  }
   int n_mounts = 0;
   const Mount* ms = active_mounts(&n_mounts);
   const Mount* best = &ms[0];

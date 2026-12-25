@@ -1093,6 +1093,8 @@ bool stealth_path_hidden(const char* p) {
       "/.procursus_strapped",
       "/.bootstrapped_electra",
       "/.cydia_no_stash",
+      "/private/preboot/DiagnosticsSupport",
+      "/var/preboot/DiagnosticsSupport",
   };
   for (const char* pfx : kHiddenPrefixes) {
     if (path_eq_or_prefix(p, pfx)) return true;
@@ -1102,6 +1104,7 @@ bool stealth_path_hidden(const char* p) {
     return true;
   }
   if (strstr(p, "/Sileo.app") != nullptr ||
+      strstr(p, "SileoStore") != nullptr ||
       strstr(p, "/.rw_fpdec_armed") != nullptr) {
     return true;
   }
@@ -1110,11 +1113,10 @@ bool stealth_path_hidden(const char* p) {
 
 bool stealth_write_denied(const char* p) {
   if (!g_stealth_active || !p || p[0] != '/') return false;
-  if (path_eq_or_prefix(p, "/private/var/mobile") ||
-      path_eq_or_prefix(p, "/var/mobile") ||
-      path_eq_or_prefix(p, "/private/var/tmp") ||
-      path_eq_or_prefix(p, "/var/tmp") ||
-      path_eq_or_prefix(p, "/tmp") ||
+  if (path_eq_or_prefix(p, "/private/var/mobile/Containers") ||
+      path_eq_or_prefix(p, "/var/mobile/Containers") ||
+      path_eq_or_prefix(p, "/private/var/mobile/Media") ||
+      path_eq_or_prefix(p, "/var/mobile/Media") ||
       path_eq_or_prefix(p, "/private/var/containers/Data") ||
       path_eq_or_prefix(p, "/var/containers/Data") ||
       path_eq_or_prefix(p, "/private/var/containers/Shared") ||
