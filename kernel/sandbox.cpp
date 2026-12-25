@@ -151,7 +151,9 @@ void on_exec(const char* canonical_exe_path) {
     return;
   }
 
-  path::set_stealth(path::stealth_would_hide_exe(canonical_exe_path));
+  const bool stealth = path::stealth_would_hide_exe(canonical_exe_path);
+  path::set_stealth(stealth);
+  if (stealth) logf("ikernel: stealth active for %s", canonical_exe_path);
   snprintf(g_exe_path, sizeof g_exe_path, "%s", canonical_exe_path);
   load_exception_grants(canonical_exe_path, "com.apple.security.temporary-exception.files.absolute-path.read-only",
                         Access::kReadOnly);

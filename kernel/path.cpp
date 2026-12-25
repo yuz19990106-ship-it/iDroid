@@ -901,11 +901,19 @@ bool read_host_small(const char* host_path, char* buf, size_t cap, size_t* out_l
   return total > 0;
 }
 
-bool bytes_contain(const char* buf, size_t len, const char* needle) {
-  size_t nlen = strlen(needle);
-  if (nlen == 0 || len < nlen) return false;
-  for (size_t i = 0; i + nlen <= len; ++i) {
-    if (memcmp(buf + i, needle, nlen) == 0) return true;
+bool bytes_contain_apple_bundle_id(const char* buf, size_t len) {
+  static constexpr const char kPfx[] = "com.apple.";
+  static constexpr size_t kPfxLen = sizeof(kPfx) - 1;
+  for (size_t i = 0; i + kPfxLen < len; ++i) {
+    if (memcmp(buf + i, kPfx, kPfxLen) != 0) continue;
+    const char* rest = buf + i + kPfxLen;
+    size_t rem = len - (i + kPfxLen);
+    if ((rem >= 8 && memcmp(rest, "installd", 8) == 0) ||
+        (rem >= 19 && memcmp(rest, "MobileInstallation.", 19) == 0) ||
+        (rem >= 25 && memcmp(rest, "mobile_container_manager.", 25) == 0)) {
+      continue;
+    }
+    return true;
   }
   return false;
 }
@@ -949,20 +957,28 @@ bool stealth_would_hide_exe(const char* canonical_exe_path) {
   const char* base = strrchr(canonical_exe_path, '/');
   std::string_view exe_name(base ? base + 1 : canonical_exe_path);
 
-  // Check container metadata plist to identify Apple first-party apps (com.apple.*).
+  // Identify Apple first-party apps (com.apple.*) vs third-party App Store / sideloaded apps.
   bool is_apple_first_party = false;
-  char meta_host[kMax];
+  char probe_host[kMax];
   size_t container_len = static_cast<size_t>(uuid_slash - canonical_exe_path);
-  char meta_guest[kMax];
-  if (container_len + 64 < sizeof meta_guest) {
-    memcpy(meta_guest, canonical_exe_path, container_len);
-    snprintf(meta_guest + container_len, sizeof meta_guest - container_len,
-             "/.com.apple.mobile_container_manager.metadata.plist");
-    if (to_host(meta_guest, meta_host)) {
-      char mbuf[4096];
-      size_t mlen = 0;
-      if (read_host_small(meta_host, mbuf, sizeof mbuf, &mlen)) {
-        if (bytes_contain(mbuf, mlen, "com.apple.")) is_apple_first_party = true;
+  char probe_guest[kMax];
+  bool has_itunes_meta = false;
+  if (container_len + 64 < sizeof probe_guest) {
+    memcpy(probe_guest, canonical_exe_path, container_len);
+    snprintf(probe_guest + container_len, sizeof probe_guest - container_len,
+             "/iTunesMetadata.plist");
+    if (to_host(probe_guest, probe_host) && access(probe_host, F_OK) == 0) {
+      has_itunes_meta = true;
+    }
+    if (!has_itunes_meta) {
+      snprintf(probe_guest + container_len, sizeof probe_guest - container_len,
+               "/.com.apple.mobile_container_manager.metadata.plist");
+      if (to_host(probe_guest, probe_host)) {
+        char mbuf[4096];
+        size_t mlen = 0;
+        if (read_host_small(probe_host, mbuf, sizeof mbuf, &mlen)) {
+          if (bytes_contain_apple_bundle_id(mbuf, mlen)) is_apple_first_party = true;
+        }
       }
     }
   }
