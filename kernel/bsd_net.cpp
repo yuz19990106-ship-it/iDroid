@@ -1992,6 +1992,64 @@ void unmap_ipv4(Address& a) {
   a.len = sizeof in;
 }
 
+// Hide sensitive local management/instrumentation ports from stealth-isolated apps so
+// bind()/connect() probes do not see leporidaed/frida/ssh listeners on loopback.
+bool is_stealth_hidden_port(uint16_t port) {
+  switch (port) {
+    case 22:
+    case 2222:
+    case 6969:
+    case 8099:
+    case 10770:
+    case 27042:
+    case 27043:
+    case 46952:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool match_stealth_hidden_port(const Address& addr, bool allow_wildcard, uint16_t* port_out) {
+  if (addr.storage.ss_family == AF_INET) {
+    const auto& in = reinterpret_cast<const sockaddr_in&>(addr.storage);
+    const uint32_t ip = ntohl(in.sin_addr.s_addr);
+    const uint16_t port = ntohs(in.sin_port);
+    if (!is_stealth_hidden_port(port)) return false;
+    const bool is_loop = (ip >> 24) == 127;
+    if (is_loop || (allow_wildcard && ip == 0)) {
+      if (port_out) *port_out = port;
+      return true;
+    }
+  } else if (addr.storage.ss_family == AF_INET6) {
+    const auto& in6 = reinterpret_cast<const sockaddr_in6&>(addr.storage);
+    const uint16_t port = ntohs(in6.sin6_port);
+    if (!is_stealth_hidden_port(port)) return false;
+    bool is_loop = IN6_IS_ADDR_LOOPBACK(&in6.sin6_addr);
+    bool is_wild = IN6_IS_ADDR_UNSPECIFIED(&in6.sin6_addr);
+    if (IN6_IS_ADDR_V4MAPPED(&in6.sin6_addr)) {
+      uint32_t v4 = 0;
+      memcpy(&v4, in6.sin6_addr.s6_addr + 12, 4);
+      v4 = ntohl(v4);
+      is_loop = (v4 >> 24) == 127;
+      is_wild = v4 == 0;
+    }
+    if (is_loop || (allow_wildcard && is_wild)) {
+      if (port_out) *port_out = port;
+      return true;
+    }
+  }
+  return false;
+}
+
+void clear_addr_port(Address& addr) {
+  if (addr.storage.ss_family == AF_INET) {
+    reinterpret_cast<sockaddr_in&>(addr.storage).sin_port = 0;
+  } else if (addr.storage.ss_family == AF_INET6) {
+    reinterpret_cast<sockaddr_in6&>(addr.storage).sin6_port = 0;
+  }
+}
+
 // A datagram socket's bind, connect or send to `dst` on a private loopback port (lo_convert):
 // makes the socket one where needed and dst its local name (an AF_UNIX address, lo_routed).
 // *done: the bind is made. Returns 0 or a Darwin errno.
@@ -5295,10 +5353,14 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       // iOS apps and daemons (WebKit, cloudd, nsurlsessiond, AppStore, amsengagementd) stall
       // or hit ENOPROTOOPT on UDP 443 QUIC without NECP flow registrations or functional
       // HTTP/3 paths. Refuse non-loopback UDP 443 connects so TCP candidates win immediately.
+      if (!e && path::stealth_active() && match_stealth_hidden_port(dst, true, nullptr))
+        e = d::err(ECONNREFUSED);
       if (!e && quic_udp443_blocked(fd, dst)) e = d::err(ENETUNREACH);
       if (!e && ep.src) {
         e = src.read(ep.src, ep.src_len, true);
         if (!e && src.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(src);
+        if (!e && path::stealth_active() && match_stealth_hidden_port(src, true, nullptr))
+          clear_addr_port(src);
         bool done = false;
         if (!e) e = lo_route(fd, src, true, &done);
         if (!e && !done && bind(fd, src.ptr(), src.len) < 0) e = d::err(errno);
@@ -5328,7 +5390,12 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         kevent::socket_connecting(fd);
         *out = Sys::ok();  // PF_SYSTEM control socket
       } else if (e) *out = Sys::fail(e);
-      else {
+      else if (path::stealth_active() && n != B_bind && match_stealth_hidden_port(addr, true, nullptr)) {
+        kevent::socket_ready(fd);
+        *out = Sys::fail(d::err(ECONNREFUSED));
+      } else {
+        if (path::stealth_active() && n == B_bind && match_stealth_hidden_port(addr, true, nullptr))
+          clear_addr_port(addr);
         bool done = false;
         if ((e = lo_route(fd, addr, n == B_bind, &done))) *out = Sys::fail(e);
         else if (n != B_bind && quic_udp443_blocked(fd, addr)) *out = Sys::fail(d::err(ENETUNREACH));

@@ -26,6 +26,7 @@
 
 #include "fileport.h"
 #include "gpu_link.h"
+#include "identity.h"
 #include "iosurface.h"
 #include "log.h"
 #include "memobj.h"
@@ -121,10 +122,40 @@ constexpr uint32_t kSurfaceRowsMost = 4096;
 // `linear_row_alignment` word at 0x454, which the host writes where it offers the surfaces'
 // pages to every guest, else 0.
 constexpr uint32_t kDeviceInfoVersion = 3;
+constexpr size_t kDeviceInfoNameLenAt = 4;
 constexpr size_t kDeviceInfoArchNameLenAt = 8;
 constexpr size_t kDeviceInfoRowAlignmentAt = 0x454;
+constexpr size_t kDeviceInfoNameAt = 0x458;
+constexpr size_t kDeviceInfoNameMax = 256;
 constexpr size_t kDeviceInfoArchNameAt = 0x458 + 256;  // after name[RGFX_DEVICE_NAME_LEN]
 constexpr size_t kDeviceInfoArchNameMax = 64;
+
+const char* apple_gpu_name() {
+  const char* m = identity::get().machine;
+  if (!strncmp(m, "iPhone17,1", 10) || !strncmp(m, "iPhone17,2", 10)) return "Apple A18 Pro GPU";
+  if (!strncmp(m, "iPhone17,", 9)) return "Apple A18 GPU";
+  if (!strncmp(m, "iPhone16,", 9)) return "Apple A17 Pro GPU";
+  if (!strncmp(m, "iPhone15,", 9)) return "Apple A16 GPU";
+  if (!strncmp(m, "iPhone14,", 9)) return "Apple A15 GPU";
+  if (!strncmp(m, "iPhone13,", 9)) return "Apple A14 GPU";
+  if (!strncmp(m, "iPad", 4)) return "Apple M2 GPU";
+  if (!strncmp(m, "Watch", 5)) return "Apple S9 GPU";
+  return "Apple A15 GPU";
+}
+
+// Present an Apple GPU display name to guest Metal clients instead of the host Vulkan
+// device name (e.g. "Adreno (TM) ..."), leaving architecture_name untouched.
+void apply_apple_gpu_name(std::vector<uint8_t>& buf) {
+  if (buf.size() < kDeviceInfoNameAt + kDeviceInfoNameMax) return;
+  uint32_t version = 0;
+  memcpy(&version, buf.data(), sizeof version);
+  if (version != kDeviceInfoVersion) return;
+  const char* name = apple_gpu_name();
+  const uint32_t len = static_cast<uint32_t>(std::min(strlen(name), kDeviceInfoNameMax - 1));
+  memset(buf.data() + kDeviceInfoNameAt, 0, kDeviceInfoNameMax);
+  memcpy(buf.data() + kDeviceInfoNameAt, name, len);
+  memcpy(buf.data() + kDeviceInfoNameLenAt, &len, sizeof len);
+}
 // From the device info, at adopt (before the first fork).
 uint32_t g_surface_rows = kSurfaceRowsLeast;
 uint32_t g_vendor_id = 0, g_device_id = 0;
@@ -1031,9 +1062,12 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
   }
 
   if (!g_host.empty()) {
-    if (!log_on(Log::kFrames) || selector == kRgfxSelWaitCompletions)
-      return host_method(selector, in, struct_in, struct_out_max, out, struct_out, gpulink::kMethod,
-                         true);
+    if (!log_on(Log::kFrames) || selector == kRgfxSelWaitCompletions) {
+      const int32_t r = host_method(selector, in, struct_in, struct_out_max, out, struct_out,
+                                    gpulink::kMethod, true);
+      if (r == 0 && selector == kRgfxSelDeviceInfo) apply_apple_gpu_name(struct_out);
+      return r;
+    }
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     const int32_t r =
@@ -1042,6 +1076,7 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
     const uint64_t us = static_cast<uint64_t>((t1.tv_sec - t0.tv_sec) * 1000000ll + (t1.tv_nsec - t0.tv_nsec) / 1000);
     const uint64_t now_us = static_cast<uint64_t>(t1.tv_sec) * 1000000ull + static_cast<uint64_t>(t1.tv_nsec) / 1000;
     note_call(selector, r, now_us, us);
+    if (r == 0 && selector == kRgfxSelDeviceInfo) apply_apple_gpu_name(struct_out);
     return r;
   }
 
@@ -1060,6 +1095,7 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
       if (struct_out_max != g_record.device_info_size && struct_out_max != g_info.size())
         return kIOReturnBadArgument;
       struct_out.assign(g_info.begin(), g_info.begin() + static_cast<ptrdiff_t>(struct_out_max));
+      apply_apple_gpu_name(struct_out);
       return 0;
     case kRgfxSelOpenContext: {
       // The context's number, its object-id and GPU-address bases, and its window: the

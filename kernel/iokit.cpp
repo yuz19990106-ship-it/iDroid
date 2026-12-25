@@ -852,7 +852,7 @@ void add_virtual_services() {
                   {"IOGLESBundleName", str("AppleMetalGLRenderer")},
                   {"IOGLESMetalBundleName", str("AppleMetalGLRenderer")},
                   {"IOGLESDefaultUseMetal", flag(true)},
-                  {"model", str("GPU")}};
+                  {"model", str(identity::phone() ? "Apple A15 GPU" : "Apple GPU")}};
   n.id = ++top;
   n.planes = 1;
   n.props.t = Value::kDict;
